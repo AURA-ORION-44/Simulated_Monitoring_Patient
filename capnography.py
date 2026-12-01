@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 Implémentation de capnosyn —— capnogramme synthétique (courbe de CO2 expiré)
 Écrit sur le modèle de ecgsyn :
 
-function [co2, iphases] = capnosyn(sfco2, N, anoise, rrmean, rrstd, ieratio,
+function [co2, iphases] = capnosyn(sfco2, N, anoise, rr_resp, rrstd, ieratio,
                                    etco2, etco2std, fico2, risetime, slope,
                                    falltime, deadspace, seed)
 
@@ -27,7 +27,7 @@ Entrées :
 sfco2:    fréquence d'échantillonnage (Hz)
 N:        nombre de cycles respiratoires à générer
 anoise:   amplitude du bruit additif uniforme (mmHg)
-rrmean:   fréquence respiratoire moyenne (cycles/minute)
+rr_resp:   fréquence respiratoire moyenne (cycles/minute)
 rrstd:    écart-type de la fréquence respiratoire (cycles/minute)
 ieratio:  durée d'expiration / durée d'inspiration, environ 2 en temps normal (I:E = 1:2)
 etco2:    pression partielle de CO2 en fin d'expiration (mmHg), normale 35~45
@@ -55,19 +55,19 @@ Forme d'un cycle respiratoire (d'abord l'inspiration, puis l'expiration) :
 '''
 
 
-def breathprocess(rrmean, rrstd, N, rng, phi=0.7):
+def breathprocess(rr_resp, rrstd, N, rng, phi=0.7):
     '''
     Génère la fréquence respiratoire (cycles/minute) de chaque cycle.
     Équivalent de rrprocess dans ecg, mais avec un processus AR(1) plus simple :
-    rr[k] = rrmean + phi*(rr[k-1]-rrmean) + bruit
+    rr[k] = rr_resp + phi*(rr[k-1]-rr_resp) + bruit
     Plus phi est proche de 1, plus les cycles successifs se ressemblent
     (variation plus lente).
     Le coefficient de bruit sqrt(1-phi^2) garantit que l'écart-type global vaut rrstd.
     '''
     rr = np.empty(N)
-    rr[0] = rrmean + rrstd * rng.standard_normal()
+    rr[0] = rr_resp + rrstd * rng.standard_normal()
     for k in range(1, N):
-        rr[k] = (rrmean + phi * (rr[k - 1] - rrmean)
+        rr[k] = (rr_resp + phi * (rr[k - 1] - rr_resp)
                  + math.sqrt(1 - phi ** 2) * rrstd * rng.standard_normal())
     return np.clip(rr, 2, 60)
 
@@ -75,7 +75,7 @@ def breathprocess(rrmean, rrstd, N, rng, phi=0.7):
 def capnosyn(sfco2=100,
              N=10,
              anoise=0,
-             rrmean=15,
+             rr_resp=15,
              rrstd=1,
              ieratio=2.0,
              etco2=38,
@@ -91,7 +91,7 @@ def capnosyn(sfco2=100,
     N = int(N)
 
     # Durée de chaque cycle, découpée en inspiration et expiration selon le rapport I:E
-    rr = breathprocess(rrmean, rrstd, N, rng)
+    rr = breathprocess(rr_resp, rrstd, N, rng)
     T = 60.0 / rr
     Ti = T / (1 + ieratio)
     Te = T - Ti
@@ -196,23 +196,23 @@ def main():
     plt.savefig("synthetic_capnogram.png", dpi=300, bbox_inches="tight")
 
 
-def calc_N(rrmean, time_to_draw):
+def calc_N(rr_resp, time_to_draw):
     # Générer quelques cycles de plus, pour que la courbe remplisse la fenêtre
     # même si la respiration ralentit
-    return max(int(np.ceil(rrmean / 60 * time_to_draw * 1.3)) + 2, 3)
+    return max(int(np.ceil(rr_resp / 60 * time_to_draw * 1.3)) + 2, 3)
 
 
 # Paramètres prédéfinis pour des situations cliniques courantes
 PRESETS = {
-    "Normal": dict(rrmean=15, etco2=38, risetime=0.15, slope=1.0,
+    "Normal": dict(rr_resp=15, etco2=38, risetime=0.15, slope=1.0,
                    fico2=0, ieratio=2.0),
-    "Hyperventilation": dict(rrmean=28, etco2=25, risetime=0.15, slope=1.0,
+    "Hyperventilation": dict(rr_resp=28, etco2=25, risetime=0.15, slope=1.0,
                              fico2=0, ieratio=1.5),
-    "Hypoventilation": dict(rrmean=7, etco2=60, risetime=0.15, slope=0.5,
+    "Hypoventilation": dict(rr_resp=7, etco2=60, risetime=0.15, slope=0.5,
                             fico2=0, ieratio=2.0),
-    "Bronchospasm": dict(rrmean=18, etco2=45, risetime=1.0, slope=6.0,
+    "Bronchospasm": dict(rr_resp=18, etco2=45, risetime=1.0, slope=6.0,
                          fico2=0, ieratio=3.0),
-    "Rebreathing": dict(rrmean=15, etco2=45, risetime=0.15, slope=1.0,
+    "Rebreathing": dict(rr_resp=15, etco2=45, risetime=0.15, slope=1.0,
                         fico2=8, ieratio=2.0),
 }
 
@@ -226,7 +226,7 @@ PRESETS = {
 DEFAULT_PARAMS = {
     "time_to_draw": 20,
     "sfco2": 100,
-    "rrmean": 15,
+    "rr_resp": 15,
     "rrstd": 1.0,
     "ieratio": 2.0,
     "etco2": 38,
@@ -241,7 +241,7 @@ DEFAULT_PARAMS = {
 # Paramètres réglables : libellé et bornes (utilisés pour les curseurs matplotlib)
 PARAM_SPECS = {
     "time_to_draw": {"label": "Window (s)", "min": 5, "max": 60},
-    "rrmean": {"label": "Resp. rate (/min)", "min": 4, "max": 40},
+    "rr_resp": {"label": "Resp. rate (/min)", "min": 4, "max": 40},
     "rrstd": {"label": "RR std (/min)", "min": 0, "max": 5},
     "ieratio": {"label": "I:E ratio (1:x)", "min": 0.5, "max": 4},
     "etco2": {"label": "EtCO2 (mmHg)", "min": 10, "max": 80},
@@ -291,9 +291,9 @@ def generate_capno(params=None):
     p = check_params(params)
     co2, phases = capnosyn(
         sfco2=p["sfco2"],
-        N=calc_N(p["rrmean"], p["time_to_draw"]),
+        N=calc_N(p["rr_resp"], p["time_to_draw"]),
         anoise=p["anoise"],
-        rrmean=p["rrmean"],
+        rr_resp=p["rr_resp"],
         rrstd=p["rrstd"],
         ieratio=p["ieratio"],
         etco2=p["etco2"],

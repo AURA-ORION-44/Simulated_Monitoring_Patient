@@ -88,7 +88,7 @@ time_s,co2_mmHg,phase
 ```json
 {
   "signal": "capnography",
-  "params":   { "time_to_draw": 20, "rrmean": 15, "etco2": 38, "seed": 0, "...": "..." },
+  "params":   { "time_to_draw": 20, "rr_resp": 15, "etco2": 38, "seed": 0, "...": "..." },
   "readings": { "etco2": 37.6, "rr": 15.2 },
   "t":        [0.0, 0.01, 0.02, "..."],
   "co2":      [0.0, 0.0, 0.0, "..."],
@@ -119,7 +119,7 @@ Chaque fichier expose les mêmes fonctions (exemple avec la capnographie) :
 ```python
 from capnography import generate_capno, export_capno, save_capno
 
-data = generate_capno({"rrmean": 20, "etco2": 45})   # paramètres partiels acceptés
+data = generate_capno({"rr_resp": 20, "etco2": 45})   # paramètres partiels acceptés
 print(data["readings"])                               # {'etco2': ..., 'rr': ...}
 
 csv_text  = export_capno(data, "csv")                 # texte CSV
