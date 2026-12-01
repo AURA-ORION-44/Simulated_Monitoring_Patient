@@ -1,13 +1,11 @@
-import json
 import math
-import os
-from datetime import datetime
 
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy import signal
 
 from ecg import rrprocess   # même processus RR que l'ECG (variabilité de la fréquence cardiaque)
+from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
 
 r'''
 Implémentation de spo2syn —— oxymètre de pouls synthétique
@@ -262,7 +260,8 @@ MARK_LABELS = ["Foot", "Systolic peak", "Dicrotic notch", "Diastolic peak"]
 
 def monitor_readings(t, pleth, imarks, spo2, sao2):
     '''
-    Comme un moniteur : SpO2, fréquence du pouls (PR) et indice de perfusion (PI),
+    Comme un moniteur : SpO2, fréquence du pouls (PR), indice de perfusion (PI)
+    et sa variation respiratoire (PVI, Pleth Variability Index),
     plus la vraie SaO2 en fin de fenêtre (pour comparer) et l'alarme SpO2 < 90 %.
     Renvoie un dictionnaire de nombres (None si la valeur n'est pas mesurable).
     '''
@@ -277,11 +276,15 @@ def monitor_readings(t, pleth, imarks, spo2, sao2):
         "pi": None,
         "sao2": float(sao2[-1]) if len(sao2) else None,
     }
+    readings["pvi"] = None
     feet = np.where(imarks == 0)[0]
     if len(feet) >= 2:
         readings["pr"] = float(60 / np.mean(np.diff(t[feet])))
         pis = [np.ptp(pleth[a:b]) for a, b in zip(feet[:-1], feet[1:])]
         readings["pi"] = float(np.mean(pis))
+        # PVI (Pleth Variability Index) : variation respiratoire du PI, en %
+        if len(pis) >= 3 and max(pis) > 0:
+            readings["pvi"] = float(100 * (max(pis) - min(pis)) / max(pis))
     readings["alarm"] = readings["spo2"] is not None and readings["spo2"] < 90
     return readings
 
@@ -412,11 +415,12 @@ def check_params(params=None):
     return p
 
 
-def generate_spo2(params=None):
+def generate_spo2(params=None, duration=None):
     '''
     Fonction principale : paramètres -> données d'oxymétrie de pouls.
 
     params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
+    duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
     Renvoie un dictionnaire directement sérialisable en JSON :
         signal      : "spo2"
         params      : paramètres complets utilisés
@@ -431,7 +435,8 @@ def generate_spo2(params=None):
     '''
     prm = check_params(params)
     # Si une désaturation est demandée, on génère assez de battements pour la couvrir
-    span = prm["time_to_draw"]
+    window = prm["time_to_draw"] if duration is None else duration
+    span = window
     if prm["desat"] > 0:
         span = max(span, prm["desat_t"] + prm["desat_dur"] / 2)
     pleth, marks, red, ir, spo2, sao2 = spo2syn(
@@ -455,7 +460,7 @@ def generate_spo2(params=None):
     t = np.arange(len(pleth)) / prm["sfppg"]
 
     # On ne garde que la fenêtre demandée
-    keep = t <= prm["time_to_draw"]
+    keep = t <= window
     t, pleth, marks = t[keep], pleth[keep], marks[keep]
     red, ir, spo2, sao2 = red[keep], ir[keep], spo2[keep], sao2[keep]
 
@@ -474,43 +479,57 @@ def generate_spo2(params=None):
     }
 
 
-def export_spo2(data, fmt="csv"):
-    '''
-    Convertit les données renvoyées par generate_spo2() en texte exportable.
-    fmt = "csv"  : une ligne par échantillon
-                   (time_s, pleth, mark, spo2_displayed, sao2_true, red, ir)
-    fmt = "json" : paramètres + mesures + échantillons
-    '''
-    if fmt == "csv":
-        def cell(v):
-            return "" if v is None else str(v)
-        lines = ["time_s,pleth_pct_dc,mark,spo2_displayed_pct,sao2_true_pct,red,ir"]
-        for i, t in enumerate(data["t"]):
-            mk = data["marks"][i]
-            label = data["mark_labels"][mk] if mk >= 0 else ""
-            lines.append(",".join([
-                cell(t), cell(data["pleth"][i]), label, cell(data["spo2"][i]),
-                cell(data["sao2"][i]), cell(data["red"][i]), cell(data["ir"][i]),
-            ]))
-        return "\n".join(lines) + "\n"
-    if fmt == "json":
-        content = dict(data)
-        content["exported_at"] = datetime.now().isoformat(timespec="seconds")
-        return json.dumps(content, indent=2, ensure_ascii=False)
-    raise ValueError(f"Format inconnu : {fmt} (csv ou json)")
+# Limites d'alarme (valeurs par défaut usuelles d'un moniteur, adulte)
+SPO2_LOW = 90                    # %
+PR_LOW, PR_HIGH = 50, 120        # /min
+PI_LOW = 0.3                     # % : en dessous, perfusion trop faible pour une mesure fiable
 
 
-def save_spo2(data, folder="exports", formats=("csv", "json")):
-    '''Enregistre les données dans des fichiers horodatés ; renvoie les chemins créés'''
-    os.makedirs(folder, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    paths = []
-    for fmt in formats:
-        path = os.path.join(folder, f"spo2_{stamp}.{fmt}")
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(export_spo2(data, fmt))
-        paths.append(path)
-    return paths
+def spo2_alarm(r):
+    '''Raisons d'alarme séparées par "; ", None si pas d'alarme'''
+    alarms = []
+    if r.get("spo2") is not None and r["spo2"] < SPO2_LOW:
+        alarms.append(f"SpO2 low (<{SPO2_LOW})")
+    if r.get("pr") is not None and r["pr"] < PR_LOW:
+        alarms.append(f"PR low (<{PR_LOW})")
+    if r.get("pr") is not None and r["pr"] > PR_HIGH:
+        alarms.append(f"PR high (>{PR_HIGH})")
+    if r.get("pi") is not None and r["pi"] < PI_LOW:
+        alarms.append(f"Low perfusion (PI<{PI_LOW})")
+    return "; ".join(alarms) or None
+
+
+def stream_readings(t, pleth, marks, spo2, sao2):
+    '''Lectures exportées : PR, PI, PVI + alarme'''
+    r = measured_only(monitor_readings(t, pleth, marks, spo2, sao2))
+    if "pr" not in r:
+        return {}                                 # pas encore assez de battements
+    r["alarm"] = spo2_alarm(r)
+    return r
+
+
+def stream_chunk(params, duration, k):
+    '''
+    Morceau de courbe pour l'export en flux (voir stream_export.py) :
+    `duration` secondes générées avec la graine seed + k.
+    Colonnes : value = pléthysmogramme (% du DC) ; spo2 (%) = SpO2 affichée par
+    l'oxymètre ; lectures du moniteur mises à jour à chaque pied d'onde, mesurées sur
+    les 15 dernières secondes : pr (/min), pi (%), pvi (%), alarm (texte ou None) ;
+    sao2 (%) = vraie saturation (référence du simulateur) ; red, ir = intensités brutes.
+    '''
+    p = dict(params)
+    p["seed"] = int(p.get("seed", 0)) + k
+    data = generate_spo2(p, duration=duration)
+    t, pleth, marks = np.asarray(data["t"]), np.asarray(data["pleth"]), np.asarray(data["marks"])
+    spo2 = np.array(data["spo2"], dtype=float)   # None -> nan
+    sao2 = np.array(data["sao2"], dtype=float)
+    readings = causal_readings(
+        t, np.where(marks == 0)[0],
+        lambda a, b: stream_readings(t[a:b], pleth[a:b], marks[a:b], spo2[a:b], sao2[a:b]),
+        window=15, decimals={"pr": 1, "pi": 2, "pvi": 1, "alarm": None})
+    columns = {"value": data["pleth"], "spo2": data["spo2"], **readings,
+               "sao2": data["sao2"], "red": data["red"], "ir": data["ir"]}
+    return make_chunk(t, columns, marks, data["mark_labels"], hold=["spo2"])
 
 
 # ======================================================================
@@ -527,7 +546,7 @@ def interactive_spo2():
 
     params = dict(DEFAULT_PARAMS)
     state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
-             "data": None}    # dernières données générées (pour l'export)
+             "data": None}    # dernières données générées (pour l'affichage moniteur)
 
     def generate():
         data = generate_spo2(params)
@@ -610,6 +629,7 @@ def interactive_spo2():
     # ----------------------------------
 
     def redraw():
+        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
         try:
             t, pleth, marks, spo2, sao2 = generate()
             line.set_data(t, pleth)
@@ -687,20 +707,9 @@ def interactive_spo2():
 
     new_button.on_clicked(new_beats)
 
-    export_button = Button(fig.add_axes([0.69, 0.03, 0.11, 0.045]), "Export data")
-    export_msg = fig.text(0.07, 0.045, "", fontsize=9, color="#2CA02C")
-
-    def export(event):
-        try:
-            paths = save_spo2(state["data"])
-            export_msg.set_color("#2CA02C")
-            export_msg.set_text("Exported: " + "  |  ".join(paths))
-        except Exception as e:
-            export_msg.set_color("#D62728")
-            export_msg.set_text(f"Export error: {e}")
-        fig.canvas.draw_idle()
-
-    export_button.on_clicked(export)
+    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
+    exporter = StreamExporter("spo2", lambda duration, k: stream_chunk(params, duration, k))
+    export_button = add_stream_button(fig, exporter, [0.69, 0.03, 0.11, 0.045], (0.07, 0.045))
 
     # ----------------------------------
     # Afficher / cacher les points de contrôle des courbes

@@ -1,16 +1,15 @@
-import json
 import math
-import os
-from datetime import datetime
 
 import numpy as np
 import matplotlib.pyplot as plt
+
+from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
 
 '''
 Implémentation de capnosyn —— capnogramme synthétique (courbe de CO2 expiré)
 Écrit sur le modèle de ecgsyn :
 
-function [co2, iphases] = capnosyn(sfco2, N, anoise, rrmean, rrstd, ieratio,
+function [co2, iphases] = capnosyn(sfco2, N, anoise, rr_resp, rrstd, ieratio,
                                    etco2, etco2std, fico2, risetime, slope,
                                    falltime, deadspace, seed)
 
@@ -27,7 +26,7 @@ Entrées :
 sfco2:    fréquence d'échantillonnage (Hz)
 N:        nombre de cycles respiratoires à générer
 anoise:   amplitude du bruit additif uniforme (mmHg)
-rrmean:   fréquence respiratoire moyenne (cycles/minute)
+rr_resp:  fréquence respiratoire moyenne (cycles/minute)
 rrstd:    écart-type de la fréquence respiratoire (cycles/minute)
 ieratio:  durée d'expiration / durée d'inspiration, environ 2 en temps normal (I:E = 1:2)
 etco2:    pression partielle de CO2 en fin d'expiration (mmHg), normale 35~45
@@ -55,19 +54,19 @@ Forme d'un cycle respiratoire (d'abord l'inspiration, puis l'expiration) :
 '''
 
 
-def breathprocess(rrmean, rrstd, N, rng, phi=0.7):
+def breathprocess(rr_resp, rrstd, N, rng, phi=0.7):
     '''
     Génère la fréquence respiratoire (cycles/minute) de chaque cycle.
     Équivalent de rrprocess dans ecg, mais avec un processus AR(1) plus simple :
-    rr[k] = rrmean + phi*(rr[k-1]-rrmean) + bruit
+    rr[k] = rr_resp + phi*(rr[k-1]-rr_resp) + bruit
     Plus phi est proche de 1, plus les cycles successifs se ressemblent
     (variation plus lente).
     Le coefficient de bruit sqrt(1-phi^2) garantit que l'écart-type global vaut rrstd.
     '''
     rr = np.empty(N)
-    rr[0] = rrmean + rrstd * rng.standard_normal()
+    rr[0] = rr_resp + rrstd * rng.standard_normal()
     for k in range(1, N):
-        rr[k] = (rrmean + phi * (rr[k - 1] - rrmean)
+        rr[k] = (rr_resp + phi * (rr[k - 1] - rr_resp)
                  + math.sqrt(1 - phi ** 2) * rrstd * rng.standard_normal())
     return np.clip(rr, 2, 60)
 
@@ -75,7 +74,7 @@ def breathprocess(rrmean, rrstd, N, rng, phi=0.7):
 def capnosyn(sfco2=100,
              N=10,
              anoise=0,
-             rrmean=15,
+             rr_resp=15,
              rrstd=1,
              ieratio=2.0,
              etco2=38,
@@ -91,7 +90,7 @@ def capnosyn(sfco2=100,
     N = int(N)
 
     # Durée de chaque cycle, découpée en inspiration et expiration selon le rapport I:E
-    rr = breathprocess(rrmean, rrstd, N, rng)
+    rr = breathprocess(rr_resp, rrstd, N, rng)
     T = 60.0 / rr
     Ti = T / (1 + ieratio)
     Te = T - Ti
@@ -196,23 +195,23 @@ def main():
     plt.savefig("synthetic_capnogram.png", dpi=300, bbox_inches="tight")
 
 
-def calc_N(rrmean, time_to_draw):
+def calc_N(rr_resp, time_to_draw):
     # Générer quelques cycles de plus, pour que la courbe remplisse la fenêtre
     # même si la respiration ralentit
-    return max(int(np.ceil(rrmean / 60 * time_to_draw * 1.3)) + 2, 3)
+    return max(int(np.ceil(rr_resp / 60 * time_to_draw * 1.3)) + 2, 3)
 
 
 # Paramètres prédéfinis pour des situations cliniques courantes
 PRESETS = {
-    "Normal": dict(rrmean=15, etco2=38, risetime=0.15, slope=1.0,
+    "Normal": dict(rr_resp=15, etco2=38, risetime=0.15, slope=1.0,
                    fico2=0, ieratio=2.0),
-    "Hyperventilation": dict(rrmean=28, etco2=25, risetime=0.15, slope=1.0,
+    "Hyperventilation": dict(rr_resp=28, etco2=25, risetime=0.15, slope=1.0,
                              fico2=0, ieratio=1.5),
-    "Hypoventilation": dict(rrmean=7, etco2=60, risetime=0.15, slope=0.5,
+    "Hypoventilation": dict(rr_resp=7, etco2=60, risetime=0.15, slope=0.5,
                             fico2=0, ieratio=2.0),
-    "Bronchospasm": dict(rrmean=18, etco2=45, risetime=1.0, slope=6.0,
+    "Bronchospasm": dict(rr_resp=18, etco2=45, risetime=1.0, slope=6.0,
                          fico2=0, ieratio=3.0),
-    "Rebreathing": dict(rrmean=15, etco2=45, risetime=0.15, slope=1.0,
+    "Rebreathing": dict(rr_resp=15, etco2=45, risetime=0.15, slope=1.0,
                         fico2=8, ieratio=2.0),
 }
 
@@ -226,7 +225,7 @@ PRESETS = {
 DEFAULT_PARAMS = {
     "time_to_draw": 20,
     "sfco2": 100,
-    "rrmean": 15,
+    "rr_resp": 15,
     "rrstd": 1.0,
     "ieratio": 2.0,
     "etco2": 38,
@@ -241,7 +240,7 @@ DEFAULT_PARAMS = {
 # Paramètres réglables : libellé et bornes (utilisés pour les curseurs matplotlib)
 PARAM_SPECS = {
     "time_to_draw": {"label": "Window (s)", "min": 5, "max": 60},
-    "rrmean": {"label": "Resp. rate (/min)", "min": 4, "max": 40},
+    "rr_resp": {"label": "Resp. rate (/min)", "min": 4, "max": 40},
     "rrstd": {"label": "RR std (/min)", "min": 0, "max": 5},
     "ieratio": {"label": "I:E ratio (1:x)", "min": 0.5, "max": 4},
     "etco2": {"label": "EtCO2 (mmHg)", "min": 10, "max": 80},
@@ -274,11 +273,12 @@ def check_params(params=None):
     return p
 
 
-def generate_capno(params=None):
+def generate_capno(params=None, duration=None):
     '''
     Fonction principale : paramètres -> données du capnogramme.
 
     params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
+    duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
     Renvoie un dictionnaire directement sérialisable en JSON :
         signal     : "capnography"
         params     : paramètres complets utilisés
@@ -289,11 +289,12 @@ def generate_capno(params=None):
         phase_labels : nom des marqueurs 0..3
     '''
     p = check_params(params)
+    span = p["time_to_draw"] if duration is None else duration
     co2, phases = capnosyn(
         sfco2=p["sfco2"],
-        N=calc_N(p["rrmean"], p["time_to_draw"]),
+        N=calc_N(p["rr_resp"], span),
         anoise=p["anoise"],
-        rrmean=p["rrmean"],
+        rr_resp=p["rr_resp"],
         rrstd=p["rrstd"],
         ieratio=p["ieratio"],
         etco2=p["etco2"],
@@ -306,7 +307,7 @@ def generate_capno(params=None):
     t = np.arange(len(co2)) / p["sfco2"]
 
     # On ne garde que la fenêtre demandée
-    keep = t <= p["time_to_draw"]
+    keep = t <= span
     t, co2, phases = t[keep], co2[keep], phases[keep]
 
     return {
@@ -320,36 +321,22 @@ def generate_capno(params=None):
     }
 
 
-def export_capno(data, fmt="csv"):
+def stream_chunk(params, duration, k):
     '''
-    Convertit les données renvoyées par generate_capno() en texte exportable.
-    fmt = "csv"  : une ligne par échantillon (time_s, co2_mmHg, phase)
-    fmt = "json" : paramètres + mesures + échantillons
+    Morceau de courbe pour l'export en flux (voir stream_export.py) :
+    `duration` secondes générées avec la graine seed + k.
+    Colonnes : value = CO2 (mmHg) ; etco2 (mmHg) et rr (/min) = lectures du moniteur,
+    mises à jour à chaque fin d'expiration (point EtCO2), mesurées sur les 20 dernières s.
     '''
-    if fmt == "csv":
-        lines = ["time_s,co2_mmHg,phase"]
-        for t, c, ph in zip(data["t"], data["co2"], data["phases"]):
-            label = data["phase_labels"][ph] if ph >= 0 else ""
-            lines.append(f"{t},{c},{label}")
-        return "\n".join(lines) + "\n"
-    if fmt == "json":
-        content = dict(data)
-        content["exported_at"] = datetime.now().isoformat(timespec="seconds")
-        return json.dumps(content, indent=2, ensure_ascii=False)
-    raise ValueError(f"Format inconnu : {fmt} (csv ou json)")
-
-
-def save_capno(data, folder="exports", formats=("csv", "json")):
-    '''Enregistre les données dans des fichiers horodatés ; renvoie les chemins créés'''
-    os.makedirs(folder, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    paths = []
-    for fmt in formats:
-        path = os.path.join(folder, f"capno_{stamp}.{fmt}")
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(export_capno(data, fmt))
-        paths.append(path)
-    return paths
+    p = dict(params)
+    p["seed"] = int(p.get("seed", 0)) + k
+    data = generate_capno(p, duration=duration)
+    t, co2, phases = np.asarray(data["t"]), np.asarray(data["co2"]), np.asarray(data["phases"])
+    readings = causal_readings(
+        t, np.where(phases == 2)[0],
+        lambda a, b: measured_only(monitor_readings(t[a:b], co2[a:b], phases[a:b])),
+        window=20, decimals={"etco2": 1, "rr": 1})
+    return make_chunk(t, {"value": data["co2"], **readings}, phases, data["phase_labels"])
 
 
 # ======================================================================
@@ -366,7 +353,7 @@ def interactive_capno():
 
     params = dict(DEFAULT_PARAMS)
     state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
-             "data": None}    # dernières données générées (pour l'export)
+             "data": None}    # dernières données générées (pour l'affichage moniteur)
 
     def generate():
         data = generate_capno(params)
@@ -434,6 +421,7 @@ def interactive_capno():
     # ----------------------------------
 
     def redraw():
+        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
         try:
             t, co2, phases = generate()
             line.set_data(t, co2)
@@ -502,20 +490,9 @@ def interactive_capno():
 
     new_button.on_clicked(new_breaths)
 
-    export_button = Button(fig.add_axes([0.69, 0.04, 0.11, 0.05]), "Export data")
-    export_msg = fig.text(0.08, 0.055, "", fontsize=9, color="#2CA02C")
-
-    def export(event):
-        try:
-            paths = save_capno(state["data"])
-            export_msg.set_color("#2CA02C")
-            export_msg.set_text("Exported: " + "  |  ".join(paths))
-        except Exception as e:
-            export_msg.set_color("#D62728")
-            export_msg.set_text(f"Export error: {e}")
-        fig.canvas.draw_idle()
-
-    export_button.on_clicked(export)
+    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
+    exporter = StreamExporter("capnography", lambda duration, k: stream_chunk(params, duration, k))
+    export_button = add_stream_button(fig, exporter, [0.69, 0.04, 0.11, 0.05], (0.08, 0.055))
 
     # ----------------------------------
     # Afficher / cacher les points de contrôle des courbes

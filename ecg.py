@@ -1,11 +1,10 @@
-import json
 import math
-import os
-from datetime import datetime
 
 import numpy as np
 from scipy.fft import ifft
 import scipy.integrate as integrate
+
+from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk
 
 J = 1j
 
@@ -346,11 +345,12 @@ def check_params(params=None):
     return p
 
 
-def generate_ecg(params=None):
+def generate_ecg(params=None, duration=None):
     '''
     Fonction principale : paramètres -> données de l'ECG.
 
     params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
+    duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
     Renvoie un dictionnaire directement sérialisable en JSON :
         signal      : "ecg"
         params      : paramètres complets utilisés
@@ -361,11 +361,12 @@ def generate_ecg(params=None):
         peak_labels : nom des marqueurs 0..4
     '''
     p = check_params(params)
-    # graine fixe : mêmes paramètres -> même courbe (utile pour l'export)
+    span = p["time_to_draw"] if duration is None else duration
+    # graine fixe : mêmes paramètres -> même courbe
     np.random.seed(p["seed"])
     s, peaks = ecgsyn(
         sfecg=p["sfecg"],
-        N=calc_N(p["hrmean"], p["time_to_draw"]),
+        N=calc_N(p["hrmean"], span),
         anoise=p["anoise"],
         hrmean=p["hrmean"],
         hrstd=p["hrstd"],
@@ -378,12 +379,11 @@ def generate_ecg(params=None):
     t = np.arange(len(s)) / p["sfecg"]
 
     # On ne garde que la fenêtre demandée
-    keep = t <= p["time_to_draw"]
+    keep = t <= span
     t, s, peaks = t[keep], s[keep], peaks[keep]
 
     # Fréquence cardiaque mesurée à partir des pics R
-    r = np.where(peaks == 2)[0]
-    hr = float(60 / np.mean(np.diff(t[r]))) if len(r) >= 2 else None
+    hr = heart_rate(t, peaks)
 
     return {
         "signal": "ecg",
@@ -396,36 +396,199 @@ def generate_ecg(params=None):
     }
 
 
-def export_ecg(data, fmt="csv"):
+def stream_chunk(params, duration, k):
     '''
-    Convertit les données renvoyées par generate_ecg() en texte exportable.
-    fmt = "csv"  : une ligne par échantillon (time_s, ecg, peak)
-    fmt = "json" : paramètres + mesures + échantillons
+    Morceau de courbe (ondes P, Q, R, S, T) pour l'export en flux (voir stream_export.py) :
+    `duration` secondes générées avec la graine seed + k.
+    Colonnes : value = ECG (mV) + lectures du moniteur (voir ecg_measurements).
+    La fenêtre interactive utilise sa propre version, qui suit aussi les ondes ajoutées.
     '''
-    if fmt == "csv":
-        lines = ["time_s,ecg,peak"]
-        for t, v, pk in zip(data["t"], data["ecg"], data["peaks"]):
-            label = data["peak_labels"][pk] if pk >= 0 else ""
-            lines.append(f"{t},{v},{label}")
-        return "\n".join(lines) + "\n"
-    if fmt == "json":
-        content = dict(data)
-        content["exported_at"] = datetime.now().isoformat(timespec="seconds")
-        return json.dumps(content, indent=2, ensure_ascii=False)
-    raise ValueError(f"Format inconnu : {fmt} (csv ou json)")
+    p = dict(params)
+    p["seed"] = int(p.get("seed", 0)) + k
+    data = generate_ecg(p, duration=duration)
+    return ecg_chunk(data["t"], data["ecg"], data["peaks"], data["peak_labels"])
 
 
-def save_ecg(data, folder="exports", formats=("csv", "json")):
-    '''Enregistre les données dans des fichiers horodatés ; renvoie les chemins créés'''
-    os.makedirs(folder, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    paths = []
-    for fmt in formats:
-        path = os.path.join(folder, f"ecg_{stamp}.{fmt}")
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(export_ecg(data, fmt))
-        paths.append(path)
-    return paths
+# Lectures ECG exportées : nom -> nombre de décimales (None = texte)
+ECG_READINGS = {"hr": 1, "rr": 0, "pr": 0, "qrs": 0, "qt": 0, "qtc": 0, "st": 2,
+                "rhythm": None, "alarm": None}
+
+# Limites d'alarme (valeurs par défaut usuelles d'un moniteur)
+HR_LOW, HR_HIGH = 50, 120        # /min
+QTC_HIGH = 500                   # ms
+ST_LIMIT = 0.2                   # mV (= 2 mm sur le papier ECG, limite par défaut usuelle)
+
+
+def ecg_chunk(t, ecg, peaks, labels):
+    '''
+    Ajoute les lectures du moniteur et met le morceau au format de l'export en flux.
+    Les lectures sont mises à jour à chaque pic R, mesurées sur les 10 dernières secondes
+    (battements complets uniquement).
+    '''
+    t, s = np.asarray(t, dtype=float), np.asarray(ecg, dtype=float)
+    peaks = np.asarray(peaks).astype(int)
+    r_index = labels.index("R") if "R" in labels else -2
+    readings = causal_readings(
+        t, np.where(peaks == r_index)[0],
+        lambda a, b: ecg_measurements(t[a:b], s[a:b], peaks[a:b], labels),
+        window=10, decimals=ECG_READINGS)
+    return make_chunk(t, {"value": list(ecg), **readings}, peaks, labels)
+
+
+def ecg_measurements(t, s, peaks, labels):
+    '''
+    Mesures d'un moniteur ECG sur un morceau de courbe (médiane sur les battements complets) :
+        hr     : fréquence cardiaque (/min)
+        rr     : intervalle RR (ms)
+        pr     : début de P -> début du QRS (ms)
+        qrs    : durée du QRS (ms)
+        qt     : début du QRS -> fin de T (ms)
+        qtc    : QT corrigé par la formule de Bazett, QT / sqrt(RR en s) (ms)
+        st     : décalage du segment ST (mV), mesuré 60 ms après la fin du QRS (point J)
+                 (40 ms si FC > 100),
+                 par rapport au segment PR (ligne de base)
+        rhythm : "Sinus rhythm", "Sinus bradycardia", "Sinus tachycardia" ou "No P wave"
+        alarm  : raisons d'alarme séparées par "; " (HR, QTc, ST), None si pas d'alarme
+    Méthodes (sur la courbe lissée sur 20 ms) :
+        - début / fin du QRS : là où la pente redevient faible (< 10 % de la pente
+          maximale du QRS), en partant des pics Q et S ;
+        - début de P et fin de T : méthode de la tangente (tangente au point le plus
+          pentu de l'onde, prolongée jusqu'à la ligne de base), méthode standard du QT ;
+        - ligne de base : niveau du segment PR, juste avant le QRS.
+    Une mesure impossible (onde absente, trop petite ou supprimée) vaut None ;
+    une lecture absente du dictionnaire renvoyé = pas encore assez de battements.
+    '''
+    out = dict.fromkeys(ECG_READINGS)
+    t, s, peaks = np.asarray(t, dtype=float), np.asarray(s, dtype=float), np.asarray(peaks)
+    idx = {w: (np.where(peaks == labels.index(w))[0] if w in labels else np.array([], int))
+           for w in "PQRST"}
+    R = idx["R"]
+    if len(R) < 2:
+        return {}                                       # pas encore assez de battements
+
+    rr = np.diff(t[R])
+    out["hr"] = float(60 / np.mean(rr))
+    out["rr"] = float(1000 * np.mean(rr))
+
+    dt = t[1] - t[0]
+    n = len(s)
+    nb = lambda sec: max(1, int(round(sec / dt)))      # secondes -> nombre d'échantillons
+    sm = np.convolve(s, np.ones(nb(0.02)) / nb(0.02), mode="same")   # lissage 20 ms
+    h = nb(0.01)
+    slope = np.zeros(n)                                 # pente (mV/s) sur ±10 ms
+    slope[h:n - h] = (sm[2 * h:] - sm[:n - 2 * h]) / (2 * h * dt)
+    MIN_WAVE = 0.03                                     # mV : en dessous, onde jugée absente
+
+    def qrs_edge(i, step, thr):
+        '''Depuis le pic Q (step=-1) ou S (step=+1) : passe la partie pentue, puis
+        s'arrête quand la pente redevient faible. None si on sort du morceau.'''
+        limit = nb(0.08)
+        for _ in range(limit):                          # quitter le sommet du pic (pente ~0)
+            if not 0 < i < n - 1 or abs(slope[i]) >= thr:
+                break
+            i += step
+        while 0 < i < n - 1 and abs(slope[i]) >= thr:
+            i += step
+        return i if 0 < i < n - 1 else None
+
+    def tangent(lo, hi, base, sign):
+        '''Instant (s) où la tangente au point le plus pentu de [lo, hi] coupe la base.
+        sign = +1 : pente montante (début d'une onde positive) ; -1 : pente descendante.'''
+        lo, hi = max(lo, h), min(hi, n - h)
+        if hi - lo < 2:
+            return None
+        m = lo + int(np.argmax(sign * slope[lo:hi]))
+        if sign * slope[m] < 0.05:                      # mV/s : pas de pente dans ce sens
+            return None
+        return t[m] + (base - sm[m]) / slope[m]
+
+    def prominence(i, half):
+        '''Hauteur du pic i par rapport à la moyenne de la courbe à ±half secondes'''
+        a, b = max(0, i - nb(half)), min(n - 1, i + nb(half))
+        return sm[i] - (sm[a] + sm[b]) / 2
+
+    def nearest(wave, lo, hi, last):
+        '''Pic de l'onde `wave` entre les indices lo et hi (le dernier ou le premier)'''
+        c = idx[wave][(idx[wave] > lo) & (idx[wave] < hi)]
+        return None if len(c) == 0 else int(c[-1] if last else c[0])
+
+    pr, qrs, qt, st, has_p = [], [], [], [], []
+    for k, r in enumerate(R[:-1]):                      # le dernier battement n'est pas complet
+        nxt = R[k + 1]
+        q = nearest("Q", r - nb(0.12), r, last=True)
+        sw = nearest("S", r, r + nb(0.12), last=False)
+        if q is None or sw is None:
+            continue
+        thr = 0.1 * np.max(np.abs(slope[q:sw + 1]))
+        on, off = qrs_edge(q, -1, thr), qrs_edge(sw, +1, thr)
+        if on is None or off is None:
+            continue
+        base = float(np.mean(sm[max(0, on - nb(0.02)):on + 1]))   # segment PR
+        qrs.append(1000 * (t[off] - t[on]))
+
+        # ST : par rapport au segment PR, 60 ms après le point J (fin du QRS),
+        # 40 ms si FC > 100 (le segment ST raccourcit), moyenné sur 20 ms
+        st_pt = off + nb(0.06 if out["hr"] <= 100 else 0.04)
+        if st_pt + nb(0.01) < n:
+            st.append(np.mean(sm[st_pt - nb(0.01):st_pt + nb(0.01) + 1]) - base)
+
+        # P : présente si elle dépasse MIN_WAVE par rapport à la courbe autour d'elle
+        p = nearest("P", on - nb(0.4), on, last=True)
+        p_amp = prominence(p, 0.08) if p is not None else 0.0
+        p_ok = abs(p_amp) >= MIN_WAVE
+        has_p.append(p_ok)
+        if p_ok:
+            p_on = tangent(p - nb(0.15), p, base, np.sign(p_amp))
+            if p_on is not None and 0.04 < t[on] - p_on < 0.4:
+                pr.append(1000 * (t[on] - p_on))
+
+        # T : fin par la tangente sur la descente (ou la remontée si T est négative),
+        # sans dépasser la P suivante
+        tw = nearest("T", off, nxt, last=False)
+        if tw is not None and abs(sm[tw] - base) >= MIN_WAVE:
+            next_p = nearest("P", tw, nxt, last=False)
+            hi = min(tw + nb(0.25), next_p if next_p is not None else nxt, nxt)
+            t_end = tangent(tw, hi, base, -np.sign(sm[tw] - base))
+            if t_end is not None and t[tw] < t_end < t[nxt]:
+                qt.append(1000 * (t_end - t[on]))
+
+    if not qrs:
+        # aucun battement complet dans le morceau : seules FC et RR sont mesurables,
+        # les autres lectures gardent leur valeur précédente
+        return {"hr": out["hr"], "rr": out["rr"]}
+
+    med = lambda x: float(np.median(x)) if len(x) else None
+    out.update(pr=med(pr), qrs=med(qrs), qt=med(qt), st=med(st))
+    if out["qt"] is not None:
+        out["qtc"] = out["qt"] / np.sqrt(np.mean(rr))
+
+    hr = out["hr"]
+    if has_p and np.mean(has_p) < 0.5:
+        out["rhythm"] = "No P wave"
+    elif hr < 60:
+        out["rhythm"] = "Sinus bradycardia"
+    elif hr > 100:
+        out["rhythm"] = "Sinus tachycardia"
+    else:
+        out["rhythm"] = "Sinus rhythm"
+
+    alarms = []
+    if hr < HR_LOW:
+        alarms.append(f"HR low (<{HR_LOW})")
+    if hr > HR_HIGH:
+        alarms.append(f"HR high (>{HR_HIGH})")
+    if out["qtc"] is not None and out["qtc"] > QTC_HIGH:
+        alarms.append(f"QTc > {QTC_HIGH} ms")
+    if out["st"] is not None and abs(out["st"]) > ST_LIMIT:
+        alarms.append("ST elevation" if out["st"] > 0 else "ST depression")
+    out["alarm"] = "; ".join(alarms) or None
+    return out
+
+
+def heart_rate(t, peaks, r_index=2):
+    '''Fréquence cardiaque (/min) à partir des pics R, None s'il y en a moins de 2'''
+    r = np.where(np.asarray(peaks) == r_index)[0]
+    return float(60 / np.mean(np.diff(np.asarray(t)[r]))) if len(r) >= 2 else None
 
 
 # ======================================================================
@@ -500,6 +663,28 @@ def interactive_ecg():
         return t, s, peaks
 
     t, s, peaks = generate()
+
+    def ui_stream_chunk(duration, k):
+        '''Morceau de courbe avec les paramètres et les ondes actuels de la fenêtre'''
+        s, peaks = ecgsyn(
+            sfecg=params["sfecg"],
+            N=calc_N(params["hrmean"], duration),
+            anoise=params["anoise"],
+            hrmean=params["hrmean"],
+            hrstd=params["hrstd"],
+            lfhfratio=params["lfhfratio"],
+            sfint=params["sfint"],
+            ti=ti.copy(),
+            ai=ai.copy(),
+            bi=bi.copy()
+        )
+        t = np.arange(len(s)) / params["sfecg"]
+        keep = t <= duration
+        return ecg_chunk(t[keep], np.round(s[keep], 4).tolist(),
+                         np.asarray(peaks)[keep], names[:len(ti)])
+
+    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
+    exporter = StreamExporter("ecg", ui_stream_chunk)
 
     # ==========================================
     # FIGURE
@@ -702,6 +887,7 @@ def interactive_ecg():
             return
 
         updating = True
+        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
 
         try:
 
@@ -936,6 +1122,12 @@ def interactive_ecg():
         fig.canvas.draw_idle()
 
     reset_button.on_clicked(reset)
+
+    # ==========================================
+    # EXPORT BUTTON (flux temps réel)
+    # ==========================================
+
+    export_button = add_stream_button(fig, exporter, [0.66, 0.010, 0.16, 0.04], (0.39, 0.025))
 
     reset(0)
 
