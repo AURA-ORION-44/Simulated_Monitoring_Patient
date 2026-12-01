@@ -21,9 +21,3 @@ def get_parameters_for(module):
         if key in module.DEFAULT_PARAMS : 
             parameters[key]=value
     return parameters
-
-
-
-
-
-
