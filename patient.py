@@ -14,4 +14,16 @@ PATIENT = {
 
 
 
+def get_parameters_for(module):
+    '''Returns a dictionnary with only the parameters required by the module. '''
+    parameters = {}
+    for key,value in PATIENT.items():
+        if key in module.DEFAULT_PARAMS : 
+            parameters[key]=value
+    return parameters
+
+
+
+
+
 
