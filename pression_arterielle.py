@@ -331,8 +331,8 @@ PRESETS = {
 
 
 # ======================================================================
-# API : fonctions utilisables sans interface graphique
-# (appelées par l'interface matplotlib ci-dessous ET par le back-end FastAPI)
+# Fonctions de génération et d'export, utilisables sans interface graphique
+# (appelées par l'interface matplotlib ci-dessous)
 # ======================================================================
 
 # Paramètres par défaut d'une simulation
@@ -355,8 +355,7 @@ DEFAULT_PARAMS = {
     "seed": 0,
 }
 
-# Paramètres réglables : libellé et bornes (utilisés pour les curseurs,
-# côté matplotlib comme côté Vue). Les 7 premiers = colonne de gauche.
+# Paramètres réglables : libellé et bornes (utilisés pour les curseurs matplotlib). Les 7 premiers = colonne de gauche.
 PARAM_SPECS = {
     "time_to_draw": {"label": "Window (s)", "min": 2, "max": 30},
     "hrmean": {"label": "Heart rate (BPM)", "min": 30, "max": 180},

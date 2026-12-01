@@ -218,8 +218,8 @@ PRESETS = {
 
 
 # ======================================================================
-# API : fonctions utilisables sans interface graphique
-# (appelées par l'interface matplotlib ci-dessous ET par le back-end FastAPI)
+# Fonctions de génération et d'export, utilisables sans interface graphique
+# (appelées par l'interface matplotlib ci-dessous)
 # ======================================================================
 
 # Paramètres par défaut d'une simulation
@@ -238,8 +238,7 @@ DEFAULT_PARAMS = {
     "seed": 0,
 }
 
-# Paramètres réglables : libellé et bornes (utilisés pour les curseurs,
-# côté matplotlib comme côté Vue)
+# Paramètres réglables : libellé et bornes (utilisés pour les curseurs matplotlib)
 PARAM_SPECS = {
     "time_to_draw": {"label": "Window (s)", "min": 5, "max": 60},
     "rrmean": {"label": "Resp. rate (/min)", "min": 4, "max": 40},

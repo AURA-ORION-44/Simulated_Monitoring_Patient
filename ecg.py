@@ -3,49 +3,12 @@ import math
 import os
 from datetime import datetime
 
-import matplotlib.pyplot as plt
 import numpy as np
 from scipy.fft import ifft
 import scipy.integrate as integrate
 
-
 J = 1j
 
-'''
-ecgsyn implementation
-function [s, ipeaks] = ecgsyn(sfecg,N,Anoise,hrmean,hrstd,lfhfratio,sfint,ti,ai,bi)
-sfecg: sampling freq ecg
-N: heart beat number
-anoise: additive noise
-hrmean
-hrstd
-lfhfratio: LF/HF ratio
-sfint: internal sampling frequency
-ti: angles of extremea [-70 -15 0 15 100] degrees
-ai = z-position of extrema [1.2 -5 30 -7.5 0.75]
-bi = Gaussian width of peaks [0.25 0.1 0.1 0.1 0.4]
-
-====================================================================
-Original copyrights:
-
-This program is free software; you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation; either version 2 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program; if not, write to the Free Software
-Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
-
-ecgsyn.m and its dependents are freely availble from Physionet - 
-http://www.physionet.org/ - please report any bugs to the authors above.
-====================================================================
-'''
 def ecgsyn(sfecg=256,
            N=256,
            anoise=0,
@@ -71,7 +34,20 @@ def ecgsyn(sfecg=256,
     bi = [b*hrfact for b in bi]
 
     ti = [tii*np.pi/180 for tii in ti]
-    ti = [hrfact2*ti[0], hrfact*ti[1], ti[2], hrfact*ti[3], hrfact2*ti[4]]
+    # Convert angular positions to radians
+
+    # Preserve original ECGSYN scaling for PQRST,
+    # while supporting additional waves.
+    if len(ti) >= 5:
+
+        ti = ti.copy()
+
+        ti[0] *= hrfact2
+        ti[1] *= hrfact
+        ti[3] *= hrfact
+        ti[4] *= hrfact2
+
+
 
     # check that sfint is an integer multiple of sfecg
     q = np.round(sfint/sfecg)
@@ -142,7 +118,7 @@ def ecgsyn(sfecg=256,
 
     # extract R - peaks times
 
-    ipeaks = detectpeaks(X, ti, sfecg)
+    ipeaks = detectpeaks(X, ti, sfecg, ai)
 
     # Scale signal to line between - 0.4 and 1.2 mV
     z = [xx[2] for xx in X]
@@ -201,55 +177,57 @@ def rrprocess(flo, fhi, flostd, fhistd, lfhfratio, hrmean, hrstd, sfrr, n):
 
     return rr
 
-
-def detectpeaks(X, thetap, sfecg):
+def detectpeaks(X, thetap, sfecg, ai):
     N = len(X)
-    irpeaks = np.zeros(N)
+    n_peaks = len(thetap)
 
-    theta = [np.arctan2(X[m][1], X[m][0]) for m in range(len(X))]
-    ind0 = -1*np.ones(N)
-    for i in range(N-1):
-        j = [v for v in filter(lambda x:theta[i]<= thetap[x] and thetap[x] <= theta[i+1], range(len(thetap)))]
-        if len(j) > 0:
-            d1 = thetap[j[0]] - theta[i]
-            d2 = theta[i + 1] - thetap[j[0]]
+    detected = -1 * np.ones(N)
 
-            if d1 < d2:
-                ind0[i] = j[0]
+    theta = np.array([
+        np.arctan2(X[m][1], X[m][0])
+        for m in range(N)
+    ])
+
+    ind0 = -1 * np.ones(N)
+
+    # Associate angular positions with waveform peaks
+    for i in range(N - 1):
+        for j in range(n_peaks):
+
+            target = thetap[j]
+
+            if theta[i] <= target <= theta[i + 1]:
+                if abs(target - theta[i]) < abs(theta[i + 1] - target):
+                    ind0[i] = j
+                else:
+                    ind0[i + 1] = j
+
+    d = max(2, int(np.ceil(sfecg / 64)))
+
+    z = np.array([xx[2] for xx in X])
+
+    # Find the local extremum corresponding to each wave
+    for i in range(n_peaks):
+
+        indices = np.where(ind0 == i)[0]
+
+        for idx in indices:
+
+            start = max(0, idx - d)
+            end = min(N, idx + d + 1)
+
+            segment = z[start:end]
+
+            # Positive amplitude -> maximum
+            # Negative amplitude -> minimum
+            if ai[i] >= 0:
+                peak_idx = start + np.argmax(segment)
             else:
-                ind0[i+1] = j[0]
+                peak_idx = start + np.argmin(segment)
 
-    d = np.ceil(sfecg / 64)
-    d = np.max([2, d])
-    ind = -1*np.ones(N)
-    z = [xx[2] for xx in X]
-    zmin = np.min(z)
-    zmax = np.max(z)
-    zext = [zmin, zmax, zmin, zmax, zmin]
-    sext = [1, -1, 1, -1, 1]
-    for i in range(5):
-        # clear ind1 Z k vmax imax iext
-        ind1 = [v for v in filter(lambda a: ind0[a]==i, range(len(ind0)))]
+            detected[peak_idx] = i
 
-        if len(ind1) == 0:
-            continue
-        n = len(ind1)
-
-        Z = np.ones(shape=(n, int(2 * d + 1))) * zext[i] * sext[i]
-        for j in np.arange(-d,d+1,1):
-            k = [v for v in filter(lambda a: 0<= ind1[a]+j and ind1[a]+j <= N-1, range(len(ind1)))]
-            for kk in k:
-                Z[kk][int(d + j)] = z[int(ind1[kk] + j-1)] * sext[i]
-
-        vmax = np.max(Z, axis=1)
-        ivmax = np.argmax(Z, axis=1)
-        iext = np.add(ivmax,ind1)
-        iext = np.add(iext, -d-2)
-        for ii in iext:
-            ind[int(ii)] = i
-
-    return ind
-
+    return detected
 
 def desrivecgsyn(y0, t, flag, rr, sfint, ti, ai, bi):
 # def desrivecgsyn(t, y0, flag, rr, sfint, ti, ai, bi):
@@ -286,7 +264,10 @@ def desrivecgsyn(y0, t, flag, rr, sfint, ti, ai, bi):
     dx2dt = a0 * y0[1] + w0 * y0[0]
 
     # dti = np.remainder(ta - ti, 2 * np.pi)
-    dti = [ta-tii for tii in ti]
+    #dti = [ta-tii for tii in ti]
+    dti = np.arctan2(
+    np.sin(ta - np.asarray(ti)),
+    np.cos(ta - np.asarray(ti)))
     for m in range(len(dti)):
         if dti[m] >= 0:
             dti[m] = np.remainder(dti[m], 2*np.pi)
@@ -296,101 +277,6 @@ def desrivecgsyn(y0, t, flag, rr, sfint, ti, ai, bi):
     dx3dt = -np.sum([ai[m]*dti[m]*np.exp(-0.5*(dti[m]/bi[m])**2) for m in range(len(ai))]) - 1.0*(y0[2]-zbase)
 
     return [dx1dt, dx2dt, dx3dt]
-
-def main():
-    sfecg=256
-    N=3
-    anoise=0
-    hrmean=60
-    hrstd=1
-    lfhfratio=0.6
-    sfint=512
-    ti=[-70, -15, 0, 15, 100]
-    ai=[1.2, -5, 30, -7.5, 0.75] # PQRST
-    bi=[0.25, 0.1, 0.1, 0.1, 0.4] # PQRST
-
-    s, peaks = ecgsyn(sfecg, N, anoise, hrmean, hrstd, lfhfratio, sfint, ti, ai, bi)
-
-    # Time axis in seconds
-    time = np.arange(len(s)) / sfecg
-
-    # Create figure
-    fig, ax = plt.subplots(figsize=(16, 5))
-
-    # ECG waveform
-    ax.plot(
-        time,
-        s,
-        color='#B22222',
-        linewidth=1.4,
-        label='ECG signal'
-    )
-
-    # ECG paper-like grid
-    ax.set_xticks(np.arange(0, time[-1], 0.2))
-    ax.set_xticks(np.arange(0, time[-1], 0.04), minor=True)
-
-    ax.set_yticks(np.arange(-0.4, 1.21, 0.2))
-    ax.set_yticks(np.arange(-0.4, 1.21, 0.04), minor=True)
-
-    ax.grid(which='major', color='#E6A0A0', linewidth=0.4)
-    ax.grid(which='minor', color='#F5DADA', linewidth=0.2)
-
-    # Identify PQRST peaks
-    peak_colors = {
-        0: '#2878B5',  # P
-        1: '#E69F00',  # Q
-        2: '#D62728',  # R
-        3: '#2CA02C',  # S
-        4: '#9467BD'   # T
-    }
-
-    peak_labels = {
-        0: 'P',
-        1: 'Q',
-        2: 'R',
-        3: 'S',
-        4: 'T'
-    }
-
-    for peak_type in range(5):
-
-        indices = np.where(peaks == peak_type)[0]
-
-        ax.scatter(
-            time[indices],
-            s[indices],
-            color=peak_colors[peak_type],
-            s=25,
-            zorder=5,
-            label=peak_labels[peak_type]
-        )
-
-    # Labels and title
-    ax.set_title(
-        'Synthetic Electrocardiogram (ECG)',
-        fontsize=17,
-        fontweight='bold',
-        pad=15
-    )
-
-    ax.set_xlabel('Time (seconds)', fontsize=12)
-    ax.set_ylabel('Normalized ECG amplitude', fontsize=12)
-
-    # Axis limits
-    ax.set_xlim(0, time[-1])
-    ax.set_ylim(-1.5, 2.5)
-
-
-    # Styling
-    ax.spines['top'].set_visible(False)
-    ax.spines['right'].set_visible(False)
-
-    plt.savefig(
-    "synthetic_ECG.png",
-    dpi=300,
-    bbox_inches="tight"
-    )
 
 
 def calc_N(hrmean,time_to_draw):
@@ -402,8 +288,8 @@ PEAK_LABELS = ["P", "Q", "R", "S", "T"]
 
 
 # ======================================================================
-# API : fonctions utilisables sans interface graphique
-# (appelées par l'interface matplotlib ci-dessous ET par le back-end FastAPI)
+# Fonctions de génération et d'export, utilisables sans interface graphique
+# (appelées par l'interface matplotlib ci-dessous)
 # ======================================================================
 
 # Paramètres par défaut d'une simulation
@@ -424,8 +310,7 @@ DEFAULT_PARAMS = {
     "seed": 0,
 }
 
-# Paramètres réglables : libellé et bornes (utilisés pour les curseurs,
-# côté matplotlib comme côté Vue)
+# Paramètres réglables : libellé et bornes (utilisés pour les curseurs matplotlib)
 PARAM_SPECS = {
     "time_to_draw": {"label": "Window of time (s)", "min": 0.1, "max": 10},
     "hrmean": {"label": "Heart rate (BPM)", "min": 40, "max": 180},
@@ -547,67 +432,123 @@ def save_ecg(data, folder="exports", formats=("csv", "json")):
 # Interface interactive matplotlib
 # ======================================================================
 
+
 def interactive_ecg():
 
+    import matplotlib.pyplot as plt
     from matplotlib.widgets import Slider, Button
+    import numpy as np
 
-    # ----------------------------------
-    # Initial parameters
-    # ----------------------------------
+    # ==========================================
+    # CONFIGURATION
+    # ==========================================
 
-    params = dict(DEFAULT_PARAMS)
-    state = {"data": None}    # dernières données générées (pour l'export)
+    MAX_PEAKS = 8
 
-    # ----------------------------------
-    # Generate initial ECG
-    # ----------------------------------
+    params = {
+        "time_to_draw": 5,
+        "anoise": 0.0,
+        "hrmean": 100,
+        "hrstd": 1.0,
+        "lfhfratio": 0.6,
+        "sfecg": 256,
+        "sfint": 512
+    }
+
+    # Each wave is independently configurable
+    ti = [-70, -15, 0, 15, 100]
+    ai = [1.2, -5, 30, -7.5, 0.75]
+    bi = [0.25, 0.1, 0.1, 0.1, 0.4]
+
+    peak_colors = [
+        "#2878B5",
+        "#E69F00",
+        "#D62728",
+        "#2CA02C",
+        "#9467BD",
+        "#17BECF",
+        "#8C564B",
+        "#E377C2"
+    ]
+
+    # ==========================================
+    # ECG GENERATION
+    # ==========================================
 
     def generate():
-        data = generate_ecg(params)
-        state["data"] = data
-        return (np.asarray(data["t"]), np.asarray(data["ecg"]),
-                np.asarray(data["peaks"]))
+
+        N = calc_N(
+            params["hrmean"],
+            params["time_to_draw"]
+        )
+
+        s, peaks = ecgsyn(
+            sfecg=params["sfecg"],
+            N=N,
+            anoise=params["anoise"],
+            hrmean=params["hrmean"],
+            hrstd=params["hrstd"],
+            lfhfratio=params["lfhfratio"],
+            sfint=params["sfint"],
+            ti=ti.copy(),
+            ai=ai.copy(),
+            bi=bi.copy()
+        )
+
+        t = np.arange(len(s)) / params["sfecg"]
+
+        return t, s, peaks
 
     t, s, peaks = generate()
 
-    # ----------------------------------
-    # Figure
-    # ----------------------------------
+    # ==========================================
+    # FIGURE
+    # ==========================================
 
-    fig, ax = plt.subplots(figsize=(15, 7))
-
-    plt.subplots_adjust(
-        left=0.12,
-        bottom=0.48,
-        right=0.95,
-        top=0.88
-    )
+    fig = plt.figure(figsize=(16, 11))
 
     fig.suptitle(
-        "Interactive ECGSYN Simulator",
-        fontsize=18,
-        fontweight="bold"
+        "Interactive ECGSYN Waveform Editor",
+        fontsize=19,
+        fontweight="bold",
+        y=0.98
     )
 
-    # ----------------------------------
-    # ECG plot
-    # ----------------------------------
+    # ==========================================
+    # ECG PLOT
+    # ==========================================
+
+    ax = fig.add_axes([0.09, 0.57, 0.85, 0.34])
+
+    names = ["P","Q","R","S","T","U","V","W","X","Y","Z"]
 
     line, = ax.plot(
         t,
         s,
         color="#B22222",
-        linewidth=1.2
+        linewidth=1.3,
+        label="ECG"
     )
 
-    ax.set_title("Synthetic ECG")
+    markers = []
+
+    for i in range(MAX_PEAKS):
+
+        marker = ax.scatter(
+            [],
+            [],
+            color=peak_colors[i],
+            s=35,
+            label=names[i],
+            zorder=5
+        )
+
+        markers.append(marker)
+
+    ax.set_title("Synthetic ECG", fontsize=14)
+
     ax.set_xlabel("Time (seconds)")
-    ax.set_ylabel("Amplitude (normalized)")
-
-    ax.grid(which="major", color="#E6A0A0")
-    ax.grid(which="minor", color="#F5DADA")
-
-    ax.minorticks_on()
+    ax.set_ylabel("Amplitude (mV)")
 
     ax.set_xlim(0, params["time_to_draw"])
 
@@ -616,95 +557,198 @@ def interactive_ecg():
         max(2, np.max(s) + 0.2)
     )
 
-    # ----------------------------------
-    # Peak markers
-    # ----------------------------------
+    # ECG paper grid
+    ax.set_xticks(np.arange(0, params["time_to_draw"], 0.2))
+    ax.set_xticks(np.arange(0, params["time_to_draw"], 0.04), minor=True)
 
-    markers = []
+    ax.set_yticks(np.arange(-2, 3, 0.2))
+    ax.set_yticks(np.arange(-2, 3, 0.04), minor=True)
 
-    for i in range(5):
+    ax.grid(which="major", color="#E6A0A0", linewidth=0.5)
+    ax.grid(which="minor", color="#F5DADA", linewidth=0.2)
 
-        indices = np.where(peaks == i)[0]
+    ax.legend(loc="upper right", ncol=4, fontsize=8)
 
-        marker = ax.scatter(
-            t[indices],
-            s[indices],
-            color=PEAK_COLORS[i],
-            s=25,
-            label=PEAK_LABELS[i]
-        )
+    # ==========================================
+    # GLOBAL PARAMETERS
+    # ==========================================
 
-        markers.append(marker)
+    global_sliders = {}
 
-    ax.legend(loc="upper right", ncol=5)
+    global_config = [
+        ("time_to_draw", "Duration (s)", 0.1, 10),
+        ("hrmean", "Heart rate (BPM)", 40, 180),
+        ("hrstd", "HR variability", 0, 10),
+        ("lfhfratio", "LF/HF ratio", 0.1, 3),
+        ("anoise", "Noise amplitude", 0, 0.5)
+    ]
 
-    # ----------------------------------
-    # Slider creation helper
-    # ----------------------------------
+    for i, (name, label, vmin, vmax) in enumerate(global_config):
 
-    sliders = {}
-
-    def create_slider(name, position):
-
-        spec = PARAM_SPECS[name]
-        slider_ax = fig.add_axes(position)
+        slider_ax = fig.add_axes([
+            0.17,
+            0.49 - i * 0.035,
+            0.68,
+            0.018
+        ])
 
         slider = Slider(
             slider_ax,
-            spec["label"],
-            spec["min"],
-            spec["max"],
+            label,
+            vmin,
+            vmax,
             valinit=params[name]
         )
 
-        sliders[name] = slider
+        global_sliders[name] = slider
 
-    # ----------------------------------
-    # Physiological parameter sliders
-    # ----------------------------------
+    # ==========================================
+    # PEAK EDITOR
+    # ==========================================
 
-    for row, name in enumerate(["time_to_draw", "hrmean", "hrstd",
-                                "lfhfratio", "anoise"]):
-        create_slider(name, [0.15, 0.39 - row * 0.05, 0.7, 0.025])
+    fig.text(
+        0.09,
+        0.305,
+        "WAVEFORM EDITOR",
+        fontsize=13,
+        fontweight="bold"
+    )
 
-    # ----------------------------------
-    # PQRST amplitude sliders
-    # ----------------------------------
+    fig.text(0.16, 0.275, "Position (ti)", fontsize=10)
+    fig.text(0.46, 0.275, "Amplitude (ai)", fontsize=10)
+    fig.text(0.76, 0.275, "Width (bi)", fontsize=10)
 
-    for i, wave in enumerate(PEAK_LABELS):
 
-        y = 0.12 - i * 0.035
+    def release_mouse_if_needed(fig):
+        canvas = fig.canvas
 
-        create_slider(f"wave_{wave}", [0.15, y, 0.7, 0.02])
+        if canvas.mouse_grabber is not None:
+            canvas.release_mouse(canvas.mouse_grabber)
 
-    # ----------------------------------
-    # Update function
-    # ----------------------------------
 
-    def redraw():
+    peak_sliders = []
+
+    def create_peak_slider(i):
+
+        y = 0.245 - i * 0.020
+
+        # Position
+        ax_ti = fig.add_axes([0.12, y, 0.23, 0.018])
+
+        
+
+        slider_ti = Slider(
+            ax_ti,
+            names[i],
+            -180,
+            180,
+            valinit=ti[i] if i < len(ti) else 0
+        )
+
+        # Amplitude
+        ax_ai = fig.add_axes([0.42, y, 0.23, 0.018])
+
+        slider_ai = Slider(
+            ax_ai,
+            "",
+            -30,
+            35,
+            valinit=ai[i] if i < len(ai) else 1
+        )
+
+        # Width
+        ax_bi = fig.add_axes([0.72, y, 0.23, 0.018])
+
+        slider_bi = Slider(
+            ax_bi,
+            "",
+            0.02,
+            0.5,
+            valinit=bi[i] if i < len(bi) else 0.2
+        )
+
+        peak_sliders.append({
+            "ti": slider_ti,
+            "ai": slider_ai,
+            "bi": slider_bi
+        })
+
+        return [ax_ti, ax_ai, ax_bi]
+
+    peak_axes = []
+
+    for i in range(MAX_PEAKS):
+
+        axes = create_peak_slider(i)
+
+        # Hide unused waves
+        if i >= len(ti):
+            for a in axes:
+                a.set_visible(False)
+
+        peak_axes.append(axes)
+
+    # ==========================================
+    # UPDATE FUNCTION
+    # ==========================================
+
+    updating = False
+
+    def update(event=None):
+
+        nonlocal updating
+
+        if updating:
+            return
+
+        updating = True
 
         try:
 
-            t, s, peaks = generate()
+            # Global parameters
+            for name, slider in global_sliders.items():
+                params[name] = slider.val
 
-            line.set_data(t, s)
+            # Wave parameters
+            for i in range(len(ti)):
+
+                ti[i] = peak_sliders[i]["ti"].val
+                ai[i] = peak_sliders[i]["ai"].val
+                bi[i] = peak_sliders[i]["bi"].val
+
+            # Generate new ECG
+            t_new, s_new, peaks_new = generate()
+
+            line.set_data(t_new, s_new)
 
             # Update peak markers
-            for i in range(5):
+            for i in range(MAX_PEAKS):
 
-                indices = np.where(peaks == i)[0]
+                if i < len(ti):
 
-                markers[i].set_offsets(
-                    np.column_stack((t[indices], s[indices]))
-                    if len(indices) > 0
-                    else np.empty((0, 2))
-                )
+                    indices = np.where(peaks_new == i)[0]
 
-            ax.set_xlim(0, params["time_to_draw"])
+                    offsets = np.column_stack((
+                        t_new[indices],
+                        s_new[indices]
+                    ))
+
+                    markers[i].set_offsets(offsets)
+
+                else:
+
+                    markers[i].set_offsets(
+                        np.empty((0, 2))
+                    )
+
+            ax.set_xlim(
+                0,
+                params["time_to_draw"]
+            )
 
             ax.set_ylim(
-                min(-1, np.min(s) - 0.2),
-                max(2, np.max(s) + 0.2)
+                min(-1, np.min(s_new) - 0.2),
+                max(2, np.max(s_new) + 0.2)
             )
 
             fig.canvas.draw_idle()
@@ -713,91 +757,194 @@ def interactive_ecg():
 
             print("ECG generation error:", e)
 
-    def update(value):
+        finally:
+            updating = False
 
-        for name in sliders:
+    # ==========================================
+    # CONNECT SLIDERS
+    # ==========================================
 
-            params[name] = sliders[name].val
-
-        redraw()
-
-    # ----------------------------------
-    # Connect sliders
-    # ----------------------------------
-
-    for slider in sliders.values():
-
+    for slider in global_sliders.values():
         slider.on_changed(update)
 
-    # ----------------------------------
-    # Reset button
-    # ----------------------------------
+    for group in peak_sliders:
 
-    reset_ax = fig.add_axes([0.92, 0.05, 0.05, 0.05])
+        for slider in group.values():
+            slider.on_changed(update)
+
+    # ==========================================
+    # ADD PEAK BUTTON
+    # ==========================================
+
+    add_ax = fig.add_axes([0.09, 0.010, 0.13, 0.04])
+
+    add_button = Button(
+        add_ax,
+        "+ Add wave",
+        color="#D9EAD3",
+        hovercolor="#B6D7A8"
+    )
+
+    def add_peak(event):
+
+        release_mouse_if_needed(fig)
+
+
+        if len(ti) >= MAX_PEAKS:
+            print("Maximum number of waves reached.")
+            return
+
+        i = len(ti)
+
+        # Default parameters for a new wave
+        new_ti = 140 if i == 5 else -120 if i == 6 else 60
+        new_ai = 2.0
+        new_bi = 0.2
+
+        ti.append(new_ti)
+        ai.append(new_ai)
+        bi.append(new_bi)
+
+        group = peak_sliders[i]
+
+        for slider in group.values():
+            slider.ax.set_visible(True)
+            slider.set_active(True)
+
+        update()
+
+        fig.canvas.draw_idle()
+
+    add_button.on_clicked(add_peak)
+
+    # ==========================================
+    # REMOVE PEAK BUTTON
+    # ==========================================
+
+    remove_ax = fig.add_axes([0.24, 0.010, 0.13, 0.04])
+
+    remove_button = Button(
+        remove_ax,
+        "- Remove wave",
+        color="#F4CCCC",
+        hovercolor="#EA9999"
+    )
+
+    def remove_peak(event):
+
+        release_mouse_if_needed(fig)
+
+
+        if len(ti) <= 1:
+            print("At least one wave must remain.")
+            return
+
+        i = len(ti) - 1
+
+        ti.pop()
+        ai.pop()
+        bi.pop()
+
+        group = peak_sliders[i]
+
+        for slider in group.values():
+            slider.set_active(False)
+            slider.ax.set_visible(False)
+
+
+        markers[i].set_offsets(
+            np.empty((0, 2))
+        )
+
+        update()
+
+        fig.canvas.draw_idle()
+
+    remove_button.on_clicked(remove_peak)
+
+    # ==========================================
+    # RESET BUTTON
+    # ==========================================
+
+    reset_ax = fig.add_axes([0.84, 0.010, 0.11, 0.04])
 
     reset_button = Button(
         reset_ax,
-        "Reset"
+        "Reset",
+        color="#D9EAF7"
     )
+
+    
 
     def reset(event):
 
-        for slider in sliders.values():
+        release_mouse_if_needed(fig)
 
-            slider.reset()
+        global_defaults = {
+            "time_to_draw": 5,
+            "hrmean": 100,
+            "hrstd": 1,
+            "lfhfratio": 0.6,
+            "anoise": 0
+        }
+
+        defaults_ti = [-70, -15, 0, 15, 100]
+        defaults_ai = [1.2, -5, 30, -7.5, 0.75]
+        defaults_bi = [0.25, 0.1, 0.1, 0.1, 0.4]
+
+        # Temporarily disable update callbacks
+        for slider in global_sliders.values():
+            slider.eventson = False
+
+        for group in peak_sliders:
+            for slider in group.values():
+                slider.eventson = False
+
+        # Restore global parameters
+        for name, value in global_defaults.items():
+            global_sliders[name].set_val(value)
+            params[name] = value
+
+        # Restore PQRST
+        ti[:] = defaults_ti
+        ai[:] = defaults_ai
+        bi[:] = defaults_bi
+
+        # Restore slider values and visibility
+        for i, group in enumerate(peak_sliders):
+
+            active = i < 5
+
+            for slider in group.values():
+                slider.ax.set_visible(active)
+
+            if active:
+                group["ti"].set_val(defaults_ti[i])
+                group["ai"].set_val(defaults_ai[i])
+                group["bi"].set_val(defaults_bi[i])
+
+        # Re-enable callbacks
+        for slider in global_sliders.values():
+            slider.eventson = True
+
+        for group in peak_sliders:
+            for slider in group.values():
+                slider.eventson = True
+
+        update()
+
+        fig.canvas.draw_idle()
 
     reset_button.on_clicked(reset)
 
-    # ----------------------------------
-    # New beats button (nouvelle graine aléatoire)
-    # ----------------------------------
+    reset(0)
 
-    new_button = Button(fig.add_axes([0.89, 0.12, 0.08, 0.05]), "New beats")
 
-    def new_beats(event):
-        params["seed"] += 1
-        redraw()
-
-    new_button.on_clicked(new_beats)
-
-    # ----------------------------------
-    # Export button
-    # ----------------------------------
-
-    export_button = Button(fig.add_axes([0.89, 0.19, 0.08, 0.05]), "Export data")
-    export_msg = fig.text(0.01, 0.925, "", fontsize=9, color="#2CA02C")
-
-    def export(event):
-        try:
-            paths = save_ecg(state["data"])
-            export_msg.set_color("#2CA02C")
-            base = os.path.splitext(paths[0])[0]
-            export_msg.set_text(f"Exported: {base} (.csv, .json)")
-        except Exception as e:
-            export_msg.set_color("#D62728")
-            export_msg.set_text(f"Export error: {e}")
-        fig.canvas.draw_idle()
-
-    export_button.on_clicked(export)
-
-    # ----------------------------------
-    # Afficher / cacher les points de contrôle des courbes
-    # ----------------------------------
-
-    points_button = Button(fig.add_axes([0.89, 0.26, 0.08, 0.05]), "Hide points")
-
-    def toggle_points(event):
-        visible = not markers[0].get_visible()
-        for m in markers:
-            m.set_visible(visible)
-        ax.get_legend().set_visible(visible)   # la légende ne décrit que les points
-        points_button.label.set_text("Hide points" if visible else "Show points")
-        fig.canvas.draw_idle()
-
-    points_button.on_clicked(toggle_points)
+    # ==========================================
+    # DISPLAY
+    # ==========================================
 
     plt.show()
-
 
 if __name__ == "__main__":
     interactive_ecg()

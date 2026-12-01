@@ -1,20 +1,19 @@
-# Physiological signal simulators: data export and integration
+# Physiological signal simulators: data export
 
 🇫🇷 [Français](SIMULATEURS.md) | 🇬🇧 English
 
 This folder contains four synthetic physiological signal simulators.
 Each one can be used in two ways:
 
-1. **locally**, through an interactive matplotlib window (sliders, presets, buttons);
-2. **in the web application** (FastAPI + Vue), through Python functions and a REST API.
+1. through an interactive matplotlib window (sliders, presets, buttons);
+2. directly from Python, through generation and export functions.
 
-| File | Signal | API name |
+| File | Signal | Short name |
 |---|---|---|
 | `capnography.py` | Capnogram (exhaled CO2) | `capno` |
 | `pression_arterielle.py` | Invasive arterial blood pressure (ABP) | `abp` |
 | `spo2.py` | Pulse oximetry (plethysmogram + SpO2) | `spo2` |
 | `ecg.py` | Electrocardiogram (ECGSYN) | `ecg` |
-| `api.py` | FastAPI routes for the four signals | — |
 
 ---
 
@@ -27,11 +26,7 @@ Each one can be used in two ways:
 numpy
 scipy
 matplotlib
-fastapi
-uvicorn
 ```
-
-> All four files import `matplotlib` when loaded, so it must also be installed on the back-end.
 
 ---
 
@@ -150,105 +145,9 @@ paths     = save_capno(data, folder="exports")        # writes both files, retur
 
 ---
 
-## 5. Integration into the application (FastAPI)
+## 5. Known limitations
 
-### 5.1 Available routes
-
-For each signal `{signal}` ∈ `capno`, `abp`, `spo2`, `ecg`:
-
-| Method | Route | Body (JSON) | Response |
-|---|---|---|---|
-| GET | `/api/{signal}/config` | — | `defaults`, `specs`, `presets` (to build the UI) |
-| POST | `/api/{signal}/generate` | parameters (optional) | curve data (JSON format above) |
-| POST | `/api/{signal}/export?fmt=csv` | parameters (optional) | downloadable file (`fmt=csv` or `fmt=json`) |
-
-Errors: unknown parameter, out-of-range value or invalid format → **HTTP 400** with a message in `detail`.
-
-### 5.2 Test the API on its own
-
-```bash
-py -m uvicorn api:app --reload
-```
-
-Then open <http://127.0.0.1:8000/docs> to try every route in the browser.
-
-### 5.3 Plug it into the project's back-end
-
-1. Copy `capnography.py`, `pression_arterielle.py`, `spo2.py`, `ecg.py` and `api.py`
-   into the back-end folder (next to `main.py`).
-2. In the project's `main.py` (where `app = FastAPI()` is defined):
-
-```python
-from fastapi import FastAPI
-from api import router              # ← add
-
-app = FastAPI()
-app.include_router(router)          # ← add, after app is created
-```
-
-3. Add `numpy`, `scipy` and `matplotlib` to `requirements.txt`.
-
-> If the back-end is a package (e.g. `app/main.py`), adjust the imports:
-> `from app.api import router`, and in `api.py` `from app import capnography, ...`.
-
-### 5.4 Front-end (Vue)
-
-**Development proxy**: the Vite dev server (port 5173) and FastAPI (port 8000) run on
-different ports. In `vite.config.js`:
-
-```js
-export default defineConfig({
-  // ...
-  server: { proxy: { "/api": "http://localhost:8000" } },
-})
-```
-
-In production (Docker), the reverse proxy (nginx, etc.) must forward `/api` to the back-end.
-
-**Display a curve** (Plotly example):
-
-```js
-import axios from "axios"
-import Plotly from "plotly.js-dist-min"
-
-const { data } = await axios.post("/api/capno/generate", { rrmean: 20, etco2: 45 })
-Plotly.newPlot("chart", [{ x: data.t, y: data.co2, mode: "lines" }])
-```
-
-**Build the sliders** from the configuration:
-
-```js
-const { data: config } = await axios.get("/api/capno/config")
-// config.specs    -> { rrmean: { label, min, max }, ... } : one <input type="range"> per entry
-// config.defaults -> initial values
-// config.presets  -> "Clinical presets" buttons
-// On every slider change: send the parameters to /generate again and redraw.
-```
-
-**"Export" button** (file download):
-
-```js
-async function exportData(params, fmt = "csv") {
-  const res = await axios.post(`/api/capno/export?fmt=${fmt}`, params, { responseType: "blob" })
-  const url = URL.createObjectURL(res.data)
-  const a = document.createElement("a")
-  a.href = url
-  a.download = `capno.${fmt}`
-  a.click()
-  URL.revokeObjectURL(url)
-}
-```
-
-Send **the same parameters** (including `seed`) as for the display: the downloaded file
-will then contain exactly the displayed curve.
-
-**Hide the control points**: the markers (`phases`, `marks`, `peaks`) are part of the data;
-just add or skip a marker trace in the chart depending on a boolean.
-
----
-
-## 6. Known limitations
-
-- `ecg.py`: the "T amplitude" slider is placed outside the matplotlib window (negative y position),
-  so it is not visible. The `wave_T` parameter can still be set through the API.
-- The matplotlib window cannot run inside Docker (no display); only the functions and the API can.
+- `ecg.py`: the matplotlib window lets you add/remove waves (up to 8) and tune the position,
+  amplitude and width of each one, but it has no Export data / Hide points / New beats buttons.
+  ECG export goes through `save_ecg()` / `export_ecg()` in Python (P, Q, R, S, T waves only).
+- The matplotlib window cannot run inside Docker (no display); only the Python functions can.
