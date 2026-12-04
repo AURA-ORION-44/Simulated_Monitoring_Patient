@@ -43,7 +43,7 @@ SLIDERS = {
 # the pressure and the pleth come a little after the R wave (pulse transit time).
 def generate_all(values):
     T = patient.get_beat_durations(values)
-    return {
+    data = {
         "ecg": ecg.generate_ecg(patient.get_parameters_for(ecg, values), T=T),
         "abp": pression_arterielle.generate_abp(patient.get_parameters_for(pression_arterielle, values),
                                                 T=T, delay=patient.ABP_DELAY),
@@ -51,6 +51,30 @@ def generate_all(values):
                                    T=T, delay=patient.SPO2_DELAY),
         "capno": capnography.generate_capno(patient.get_parameters_for(capnography, values)),
     }
+    # Ventricular fibrillation: the heart does not pump any more -> no pressure wave and no pulse
+    if values.get("vf", 0) > 0:
+        flatten(data["abp"], "p", 15)       # the pressure falls to ~15 mmHg
+        flatten(data["spo2"], "pleth", 0)
+    data["ecg"]["readings"].update(ecg_analysis(data["ecg"]))
+    return data
+
+
+# Replaces a curve by a flat line (no pulse) and its readings by None ("--" on the monitor)
+def flatten(data, key, level):
+    n = len(data["t"])
+    data[key] = [level] * n
+    data["marks"] = [-1] * n
+    for name in data["readings"]:
+        data["readings"][name] = None
+
+
+# Rhythm and alarm read on the ECG, like a monitor ("Sinus rhythm", "ST elevation"...)
+def ecg_analysis(ecg_data):
+    if ecg_data["params"]["vf"] > 0:
+        return {"rhythm": "Ventricular fib.", "alarm": "No pulse"}
+    measures = ecg.ecg_measurements(ecg_data["t"], ecg_data["ecg"], ecg_data["peaks"],
+                                    ecg_data["peak_labels"])
+    return {"rhythm": measures.get("rhythm") or "--", "alarm": measures.get("alarm")}
 
 
 # Formats a number for the values panel ("--" when the value can not be measured)
@@ -67,7 +91,8 @@ def panel_texts(data):
     r_spo2 = data["spo2"]["readings"]
     r_co2 = data["capno"]["readings"]
     return [
-        (f"HR      {show(r_ecg['hr'])} /min\n(ECG)", ECG_COLOR),
+        (f"HR      {show(r_ecg['hr'])} /min\n{r_ecg['rhythm']}" + (f"\n{r_ecg['alarm']}" if r_ecg["alarm"] else ""),
+         ECG_COLOR),
         (f"ART {show(r_abp['sys'])}/{show(r_abp['dia'])}\n    ({show(r_abp['map'])}) mmHg", ABP_COLOR),
         (f"SpO2    {show(r_spo2['spo2'])} %\nPR      {show(r_spo2['pr'])}", PLETH_COLOR),
         (f"EtCO2   {show(r_co2['etco2'])}\nRR      {show(r_co2['rr'])} /min", CO2_COLOR),
@@ -134,7 +159,7 @@ def interactive_monitor():
         for i in range(4):
             t, y = curves[i]
             lines[i].set_data(t, y)
-            margin = 0.1 * (max(y) - min(y) + 1e-6)
+            margin = 0.1 * (max(y) - min(y)) or 1.0     # flat curve (no pulse): 1 unit around it
             axes[i].set_ylim(min(y) - margin, max(y) + margin)
         axes[0].set_xlim(0, values["time_to_draw"])
 
@@ -213,7 +238,7 @@ def interactive_monitor():
 
     normal = list(patient.SCENARIOS)[0]     # "Normal", the first scenario
 
-    scenario_text = fig.text(0.80, 0.16, f"Scenario: {normal}", fontsize=11, color="white")
+    scenario_text = fig.text(0.80, 0.16, f"Scenario: {normal}", fontsize=10, color="white")
     scenario_button = Button(fig.add_axes([0.80, 0.09, 0.18, 0.05]), "Scenarios")
 
     # The list is drawn over the values panel (zorder 10) and hidden until the button is clicked.

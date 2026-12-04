@@ -2,6 +2,7 @@ import math
 
 import numpy as np
 from scipy.fft import ifft
+from scipy import signal
 import scipy.integrate as integrate
 
 from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk
@@ -18,7 +19,8 @@ def ecgsyn(sfecg=256,
            ti=[-70, -15, 0, 15, 100],
            ai=[1.2, -5, 30, -7.5, 0.75], # PQRST
            bi=[0.25, 0.1, 0.1, 0.1, 0.4], # PQRST
-           T=None
+           T=None,
+           fwave=0.0
            ):
 
     # rr: rr process
@@ -28,6 +30,7 @@ def ecgsyn(sfecg=256,
     # ai = z - position of extrema
     # bi = Gaussian width of peaks
     # T = beat durations (s) shared with the other curves; None = random rr process
+    # fwave = amplitude (mV) of the "f waves" of atrial fibrillation; 0 = none
     
     # adjust extrema parameters for mean heart rate
     hrfact = math.sqrt(hrmean / 60)
@@ -133,6 +136,11 @@ def ecgsyn(sfecg=256,
     zrange = zmax - zmin
     z = (z - zmin) * (1.6) / zrange - 0.4
 
+    # atrial fibrillation: small chaotic "f waves" on the baseline (in mV, so after the scaling)
+    if fwave > 0:
+        rng = np.random.default_rng(np.random.randint(2**31))
+        z = z + fwave * fibrillation_signal(len(z), sfecg, rng, freq=6.0, irregularity=0.3)
+
     # include additive uniformly distributed measurement noise
     eta = 2 * np.random.rand(len(z)) - 1
     s = z + anoise * eta
@@ -145,6 +153,36 @@ def rr_from_durations(T, sfint):
     T = np.asarray(T, dtype=float)
     bounds = np.round(np.concatenate(([0.0], np.cumsum(T))) * sfint).astype(int)
     return np.repeat(T, np.diff(bounds))
+
+# ======================================================================
+# Fibrillation (from castille's ecgsyn_4.py): f waves of atrial fibrillation,
+# curve of ventricular fibrillation
+# ======================================================================
+
+def lowpass_noise(n, fs, fc, rng, burn_s=4.0):
+    # Low-pass gaussian noise (cut-off fc, Hz) with a standard deviation of 1.
+    # The first burn_s seconds (start of the filter) are thrown away.
+    nb = int(burn_s * fs)
+    sos = signal.butter(2, fc, btype="low", fs=fs, output="sos")
+    x = signal.sosfilt(sos, rng.standard_normal(n + nb))[nb:]
+    return x / (np.std(x) + 1e-12)
+
+def fibrillation_signal(n, fs, rng, freq=6.0, irregularity=0.25):
+    # Chaotic oscillation between -1 and 1: its frequency drifts around freq (Hz),
+    # its shape is not a sine (harmonics 2 and 3) and its amplitude changes irregularly.
+    f = freq * (1 + irregularity * lowpass_noise(n, fs, 0.8, rng))
+    f = np.clip(f, 0.3 * freq, 2.0 * freq)
+    phase = 2 * np.pi * np.cumsum(f) / fs + 2 * np.pi * rng.random()
+    x = np.sin(phase) + 0.4 * np.sin(2 * phase + 1.3) + 0.2 * np.sin(3 * phase + 0.4)
+    env = np.clip(1 + 0.5 * lowpass_noise(n, fs, 0.5, rng), 0.25, None)
+    x = env * x
+    return x / np.max(np.abs(x))
+
+def vfsyn(sfecg, duration, amp, rng, freq=5.0, irregularity=0.3):
+    # Ventricular fibrillation: no QRS any more, only disorganized 3-7 Hz oscillations.
+    # amp (mV): ~0.6 = coarse VF, ~0.15 = fine VF.
+    n = int(duration * sfecg)
+    return amp * fibrillation_signal(n, sfecg, rng, freq, irregularity)
 
 def rrprocess(flo, fhi, flostd, fhistd, lfhfratio, hrmean, hrstd, sfrr, n):
     w1 = 2*np.pi*flo
@@ -299,6 +337,13 @@ def calc_N(hrmean,time_to_draw):
 PEAK_COLORS = ["#2878B5", "#E69F00", "#D62728", "#2CA02C", "#9467BD"]
 PEAK_LABELS = ["P", "Q", "R", "S", "T"]
 
+# Extra waves (from ecgsyn_4.py), added only when their amplitude wave_ST / wave_U is not 0:
+# name -> (angle in degrees, gaussian width), like ti and bi in ecgsyn
+EXTRA_WAVES = {
+    "ST": (45, 0.30),   # dome over the ST segment: ST elevation of a myocardial infarction
+    "U": (172, 0.25),   # U wave after the T wave (stroke, low potassium)
+}
+
 
 # ======================================================================
 # Fonctions de génération et d'export, utilisables sans interface graphique
@@ -306,7 +351,9 @@ PEAK_LABELS = ["P", "Q", "R", "S", "T"]
 # ======================================================================
 
 # Paramètres par défaut d'une simulation
-# (wave_P ... wave_T = amplitudes ai des ondes P, Q, R, S, T)
+# (wave_P ... wave_T = amplitudes ai des ondes P, Q, R, S, T ; wave_ST, wave_U = ondes en plus,
+#  0 = absentes ; fwave = ondes f de la fibrillation auriculaire (mV) ;
+#  vf = amplitude (mV) de la fibrillation ventriculaire, 0 = pas de fibrillation ventriculaire)
 DEFAULT_PARAMS = {
     "time_to_draw": 2,
     "anoise": 0.0,
@@ -320,6 +367,10 @@ DEFAULT_PARAMS = {
     "wave_R": 30,
     "wave_S": -7.5,
     "wave_T": 0.75,
+    "wave_ST": 0.0,
+    "wave_U": 0.0,
+    "fwave": 0.0,
+    "vf": 0.0,
     "seed": 0,
 }
 
@@ -335,6 +386,10 @@ PARAM_SPECS = {
     "wave_R": {"label": "R amplitude", "min": -20, "max": 50},
     "wave_S": {"label": "S amplitude", "min": -20, "max": 30},
     "wave_T": {"label": "T amplitude", "min": -20, "max": 30},
+    "wave_ST": {"label": "ST amplitude", "min": -20, "max": 30},
+    "wave_U": {"label": "U amplitude", "min": -20, "max": 30},
+    "fwave": {"label": "AF f waves (mV)", "min": 0, "max": 0.3},
+    "vf": {"label": "VF amplitude (mV)", "min": 0, "max": 1},
 }
 
 INT_PARAMS = {"sfecg", "sfint", "seed"}
@@ -372,26 +427,50 @@ def generate_ecg(params=None, duration=None, T=None):
         readings    : valeurs lues comme sur un moniteur (hr)
         t           : temps (s)
         ecg         : amplitude de l'ECG (normalisée)
-        peaks       : marqueur de chaque échantillon (-1, 0..4 = P, Q, R, S, T)
-        peak_labels : nom des marqueurs 0..4
+        peaks       : marqueur de chaque échantillon (-1, 0..4 = P, Q, R, S, T, puis ST, U si présentes)
+        peak_labels : nom des marqueurs
     '''
     p = check_params(params)
     span = p["time_to_draw"] if duration is None else duration
     # graine fixe : mêmes paramètres -> même courbe
     np.random.seed(p["seed"])
-    s, peaks = ecgsyn(
-        sfecg=p["sfecg"],
-        N=calc_N(p["hrmean"], span),
-        anoise=p["anoise"],
-        hrmean=p["hrmean"],
-        hrstd=p["hrstd"],
-        lfhfratio=p["lfhfratio"],
-        sfint=p["sfint"],
-        ai=[p[f"wave_{w}"] for w in PEAK_LABELS],
-        T=T,
-    )
+
+    # Ondes P, Q, R, S, T (comme les valeurs par défaut d'ecgsyn) + ondes en plus si demandées
+    labels = list(PEAK_LABELS)
+    ti = [-70, -15, 0, 15, 100]
+    ai = [p[f"wave_{w}"] for w in PEAK_LABELS]
+    bi = [0.25, 0.1, 0.1, 0.1, 0.4]
+    for w, (angle, width) in EXTRA_WAVES.items():
+        if p[f"wave_{w}"] != 0:
+            labels.append(w)
+            ti.append(angle)
+            ai.append(p[f"wave_{w}"])
+            bi.append(width)
+
+    if p["vf"] > 0:
+        # Fibrillation ventriculaire : plus de battements, donc ni T ni ondes repérées
+        rng = np.random.default_rng(p["seed"])
+        s = vfsyn(p["sfecg"], span + 1 / p["sfecg"], p["vf"], rng)
+        peaks = -np.ones(len(s))
+    else:
+        s, peaks = ecgsyn(
+            sfecg=p["sfecg"],
+            N=calc_N(p["hrmean"], span),
+            anoise=p["anoise"],
+            hrmean=p["hrmean"],
+            hrstd=p["hrstd"],
+            lfhfratio=p["lfhfratio"],
+            sfint=p["sfint"],
+            ti=ti,
+            ai=ai,
+            bi=bi,
+            T=T,
+            fwave=p["fwave"],
+        )
     s = np.asarray(s)
     peaks = np.asarray(peaks).astype(int)
+    if p["wave_P"] == 0:
+        peaks[peaks == 0] = -1      # pas d'onde P (ex. fibrillation auriculaire) : pas de point P
     t = np.arange(len(s)) / p["sfecg"]
 
     # On ne garde que la fenêtre demandée
@@ -408,7 +487,7 @@ def generate_ecg(params=None, duration=None, T=None):
         "t": np.round(t, 4).tolist(),
         "ecg": np.round(s, 4).tolist(),
         "peaks": peaks.tolist(),
-        "peak_labels": PEAK_LABELS,
+        "peak_labels": labels,
     }
 
 
@@ -463,7 +542,8 @@ def ecg_measurements(t, s, peaks, labels):
         st     : décalage du segment ST (mV), mesuré 60 ms après la fin du QRS (point J)
                  (40 ms si FC > 100),
                  par rapport au segment PR (ligne de base)
-        rhythm : "Sinus rhythm", "Sinus bradycardia", "Sinus tachycardia" ou "No P wave"
+        rhythm : "Sinus rhythm", "Sinus bradycardia", "Sinus tachycardia", "No P wave"
+                 ou "Atrial fibrillation" (pas d'onde P et RR irréguliers)
         alarm  : raisons d'alarme séparées par "; " (HR, QTc, ST), None si pas d'alarme
     Méthodes (sur la courbe lissée sur 20 ms) :
         - début / fin du QRS : là où la pente redevient faible (< 10 % de la pente
@@ -580,7 +660,8 @@ def ecg_measurements(t, s, peaks, labels):
 
     hr = out["hr"]
     if has_p and np.mean(has_p) < 0.5:
-        out["rhythm"] = "No P wave"
+        # pas d'onde P + RR très irréguliers (écart-type > 10 % de la moyenne) = fibrillation auriculaire
+        out["rhythm"] = "Atrial fibrillation" if np.std(rr) / np.mean(rr) >= 0.10 else "No P wave"
     elif hr < 60:
         out["rhythm"] = "Sinus bradycardia"
     elif hr > 100:

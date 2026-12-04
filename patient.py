@@ -39,13 +39,21 @@ SCENARIOS = {
     "Motion artifact": {"motion": 1.5},
     "Underdamped line": {"damping": 0.12, "fn": 8},
     "Overdamped line": {"damping": 1.5, "fn": 8},
-    #heart: wave_P ... wave_T are the amplitudes of the ECG waves (normal: P 1.2, T 0.75)
+    #heart: wave_P ... wave_T are the amplitudes of the ECG waves (normal: P 1.2, Q -5, R 30, S -7.5, T 0.75)
+    #AF, VF, STEMI and stroke come from castille's presets (ecgsyn_4.py)
     "Sinus bradycardia": {"hrmean": 45},
     "Sinus tachycardia": {"hrmean": 140, "rr_resp": 18},
-    #approximation: no P wave and a very irregular rhythm (the same irregular beats on all curves)
-    "Atrial fibrillation": {"hrmean": 110, "hrstd": 10, "wave_P": 0},
-    "Hyperkalemia": {"hrmean": 70, "wave_P": 0.3, "wave_T": 1.8},
+    #no P wave, f waves on the baseline, every beat has a random length (on all the curves)
+    "Atrial fibrillation": {"hrmean": 110, "hrstd": 2, "rrjitter": 0.22, "fwave": 0.06, "wave_P": 0},
+    #cardiac arrest: no beats, so no pulse; the team ventilates the patient, EtCO2 is very low
+    "Ventricular fibrillation": {"vf": 0.6, "rr_resp": 12, "etco2": 10},
+    #deep Q wave, smaller R, ST segment raised like a dome (wave_ST)
+    "Myocardial infarction (STEMI)": {"hrmean": 85, "hrstd": 1.5, "wave_Q": -8, "wave_R": 26,
+                                      "wave_S": -3, "wave_T": 0.9, "wave_ST": 0.7},
     "Myocardial ischemia": {"hrmean": 90, "wave_T": -1.5},
+    #"cerebral" T waves (inverted), U wave, slow heart with a high variability
+    "Stroke": {"hrmean": 58, "hrstd": 2.5, "lfhfratio": 0.8, "wave_T": -0.9, "wave_U": 0.6},
+    "Hyperkalemia": {"hrmean": 70, "wave_P": 0.3, "wave_T": 1.8},
 }
 
 
@@ -54,7 +62,8 @@ SCENARIOS = {
 CATEGORIES = {
     "Base patient": ["Normal"],
     "Heart (ECG)": ["Sinus bradycardia", "Sinus tachycardia", "Atrial fibrillation",
-                    "Hyperkalemia", "Myocardial ischemia"],
+                    "Ventricular fibrillation", "Myocardial infarction (STEMI)",
+                    "Myocardial ischemia", "Stroke", "Hyperkalemia"],
     "Arterial pressure": ["Hypovolemic shock", "Hypertension", "Aortic stenosis", "Aortic regurgitation"],
     "Oxygenation (SpO2)": ["Hypoxemia", "Low perfusion", "CO poisoning", "Desaturation"],
     "Breathing (capnography)": ["Bronchospasm", "Hyperventilation", "Hypoventilation", "Rebreathing"],
@@ -92,5 +101,11 @@ def get_beat_durations(values=None):
         values = PATIENT
     np.random.seed(values["seed"])
     n_beats = int(np.ceil(values["hrmean"]/60*values["time_to_draw"]*1.3))+2
-    return beat_durations(n_beats,values["hrmean"],values["hrstd"],0.6)
+    durations = beat_durations(n_beats,values["hrmean"],values["hrstd"],0.6)
+    #Atrial fibrillation: every beat gets a random length ("irregularly irregular" rhythm).
+    #It is done here, so the ECG, the pressure and the pulse have the same irregular beats.
+    if values.get("rrjitter", 0) > 0:
+        durations = durations * (1 + values["rrjitter"] * np.random.randn(len(durations)))
+        durations = np.maximum(durations, 0.25)
+    return durations
 
