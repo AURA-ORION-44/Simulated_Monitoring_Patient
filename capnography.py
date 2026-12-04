@@ -343,7 +343,12 @@ def stream_chunk(params, duration, k):
 # Interface interactive matplotlib
 # ======================================================================
 
-def interactive_capno():
+def interactive_capno(fig=None):
+    '''
+    Interface interactive complète.
+    fig : figure matplotlib où dessiner l'interface (utilisé par monitor.py) ;
+          None = ouvre sa propre fenêtre (plt.show()).
+    '''
 
     from matplotlib.widgets import Slider, Button, RadioButtons
 
@@ -367,8 +372,11 @@ def interactive_capno():
     # Figure
     # ----------------------------------
 
-    fig, ax = plt.subplots(figsize=(15, 8))
-    plt.subplots_adjust(left=0.08, bottom=0.50, right=0.78, top=0.90)
+    standalone = fig is None
+    if standalone:
+        fig = plt.figure(figsize=(15, 8))
+    ax = fig.add_subplot()
+    fig.subplots_adjust(left=0.08, bottom=0.50, right=0.78, top=0.90)
     fig.suptitle("Interactive Capnography Simulator",
                  fontsize=18, fontweight="bold")
 
@@ -511,7 +519,10 @@ def interactive_capno():
     points_button.on_clicked(toggle_points)
 
     redraw()
-    plt.show()
+    if standalone:
+        plt.show()
+    else:
+        fig.widgets_refs = dict(locals())   # garde les curseurs et boutons en vie (voir monitor.py)
 
 
 if __name__ == "__main__":

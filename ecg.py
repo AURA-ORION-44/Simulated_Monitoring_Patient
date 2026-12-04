@@ -1,13 +1,188 @@
 import math
-
 import numpy as np
 from scipy.fft import ifft
+from scipy import signal
 import scipy.integrate as integrate
 
 from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk
 
 J = 1j
 
+# ======================================================================
+# PRESETS CLINIQUES
+# ======================================================================
+# Chaque onde = (nom, ti [degrés], ai, bi), comme les listes ti/ai/bi d'ecgsyn.
+# Repère : l'amplitude réelle d'une onde dans le modèle est ~ ai * bi^2
+# (R = 30 * 0.1^2 = 0.30 ; T = 0.75 * 0.4^2 = 0.12 ; Q = -5 * 0.1^2 = -0.05).
+#
+# kind = "sinus" : rythme organisé, généré par ecgsyn (modèle dynamique PQRST)
+# kind = "vf"    : fibrillation ventriculaire, pas de QRS -> généré par vfsyn
+#
+# Paramètres propres aux troubles du rythme :
+#   rrjitter : irrégularité battement par battement des intervalles RR (fraction de RR)
+#   fwave    : amplitude (mV) des ondes fibrillatoires. En FA : ondes f sur la ligne de base.
+#              En FV : amplitude de toute la courbe (grosses mailles ~0.6 mV, fines ~0.15 mV).
+
+HEALTHY_WAVES = [
+    ("P", -70, 1.2, 0.25),
+    ("Q", -15, -5.0, 0.10),
+    ("R", 0, 30.0, 0.10),
+    ("S", 15, -7.5, 0.10),
+    ("T", 100, 0.75, 0.40),
+]
+
+# Valeurs par défaut d'un preset (= cœur sain) ; chaque preset ne liste que ses écarts
+PRESET_BASE = dict(kind="sinus", hrmean=70, hrstd=1.0, lfhfratio=0.6,
+                   rrjitter=0.0, fwave=0.0, anoise=0.0, waves=HEALTHY_WAVES)
+
+PRESETS = {
+    "Healthy heart": dict(),
+
+    # Pas d'onde P (activité auriculaire désorganisée), RR "irrégulièrement irrégulier",
+    # ondes f (4-8 Hz) sur la ligne de base, fréquence ventriculaire souvent rapide.
+    "Atrial fibrillation": dict(
+        hrmean=110, hrstd=2.0, rrjitter=0.22, fwave=0.06,
+        waves=[("P", -70, 0.0, 0.25)] + HEALTHY_WAVES[1:]),
+
+    # Plus aucun QRS ni onde T : oscillations chaotiques 3-7 Hz d'amplitude variable.
+    "Ventricular fibrillation": dict(
+        kind="vf", rrjitter=0.30, fwave=0.6, waves=[]),
+
+    # Tachycardie sinusale : rythme rapide et très régulier, repos P-T raccourci
+    # (le modèle comprime déjà les ondes avec la fréquence).
+    "Tachycardia": dict(
+        hrmean=150, hrstd=0.5, lfhfratio=0.3),
+
+    # Infarctus avec sus-décalage du segment ST (STEMI) : onde Q pathologique profonde
+    # et large, R diminuée, segment ST surélevé en dôme englobant l'onde T.
+    "Myocardial infarction (STEMI)": dict(
+        hrmean=85, hrstd=1.5,
+        waves=[("P", -70, 1.2, 0.25),
+               ("Q", -15, -8.0, 0.12),
+               ("R", 0, 26.0, 0.10),
+               ("S", 15, -3.0, 0.10),
+               ("T", 100, 0.9, 0.40),
+               ("ST", 45, 0.7, 0.30)]),
+
+    # AVC : ondes T « cérébrales » (larges, inversées, tardives), QT allongé,
+    # onde U, bradycardie sinusale avec variabilité élevée.
+    "Stroke (AVC)": dict(
+        hrmean=58, hrstd=2.5, lfhfratio=0.8,
+        waves=[("P", -70, 1.2, 0.25),
+               ("Q", -15, -5.0, 0.10),
+               ("R", 0, 30.0, 0.10),
+               ("S", 15, -7.5, 0.10),
+               ("T", 125, -0.9, 0.40),
+               ("U", 172, 0.6, 0.25)]),
+}
+
+DEFAULT_PRESET = "Healthy heart"
+DEFAULT_WAVE_NAMES = ["P", "Q", "R", "S", "T", "U", "V", "W"]
+
+
+def preset_params(name):
+    '''Paramètres complets d'un preset : PRESET_BASE (cœur sain) + écarts du preset'''
+    if name not in PRESETS:
+        raise ValueError(f"preset inconnu : {name!r}. Choix : {list(PRESETS)}")
+    return {**PRESET_BASE, **PRESETS[name]}
+
+
+def ecg_from_preset(name, sfecg=256, duration=10, sfint=512, **overrides):
+    '''
+    Génère l'ECG d'un preset. Les arguments explicites (hrmean=..., fwave=...) l'emportent.
+    ex. s, peaks = ecg_from_preset("Atrial fibrillation", duration=8)
+    '''
+    p = preset_params(name)
+    p.update(overrides)
+    if p["kind"] == "vf":
+        s = vfsyn(sfecg, duration + 1, p["fwave"], irregularity=p["rrjitter"],
+                  anoise=p["anoise"])
+        return s, -np.ones(len(s))
+    ti = [w[1] for w in p["waves"]]
+    ai = [w[2] for w in p["waves"]]
+    bi = [w[3] for w in p["waves"]]
+    return ecgsyn(sfecg, calc_N(p["hrmean"], duration), p["anoise"], p["hrmean"],
+                  p["hrstd"], p["lfhfratio"], sfint, ti, ai, bi,
+                  rrjitter=p["rrjitter"], fwave=p["fwave"])
+
+
+# ======================================================================
+# FIBRILLATION (ondes f de la FA, courbe de la FV)
+# ======================================================================
+
+def _lowpass_noise(n, fs, fc, rng, burn_s=4.0):
+    '''Bruit gaussien passe-bas (coupure fc, Hz), d'écart-type 1 (transitoire du filtre jeté)'''
+    nb = int(burn_s * fs)
+    sos = signal.butter(2, fc, btype="low", fs=fs, output="sos")
+    x = signal.sosfilt(sos, rng.standard_normal(n + nb))[nb:]
+    return x / (np.std(x) + 1e-12)
+
+
+def fibrillation_signal(n, fs, freq=6.0, irregularity=0.25, rng=None):
+    '''
+    Oscillation chaotique normalisée dans [-1, 1] :
+    fréquence instantanée qui dérive autour de 'freq' (Hz), forme non sinusoïdale
+    (harmoniques 2 et 3) et enveloppe d'amplitude irrégulière.
+    '''
+    if rng is None:
+        rng = np.random.default_rng()
+    f = freq * (1 + irregularity * _lowpass_noise(n, fs, 0.8, rng))
+    f = np.clip(f, 0.3 * freq, 2.0 * freq)
+    phase = 2 * np.pi * np.cumsum(f) / fs + 2 * np.pi * rng.random()
+    x = np.sin(phase) + 0.4 * np.sin(2 * phase + 1.3) + 0.2 * np.sin(3 * phase + 0.4)
+    env = np.clip(1 + 0.5 * _lowpass_noise(n, fs, 0.5, rng), 0.25, None)
+    x = env * x
+    return x / np.max(np.abs(x))
+
+
+def vfsyn(sfecg=256, duration=6, amp=0.6, freq=5.0, irregularity=0.3, anoise=0):
+    '''
+    Fibrillation ventriculaire : aucun complexe QRS, oscillations désorganisées
+    de 3 à 7 Hz. amp = amplitude (mV) : ~0.6 grosses mailles, ~0.15 fines mailles.
+    '''
+    n = int(duration * sfecg)
+    s = amp * fibrillation_signal(n, sfecg, freq, irregularity)
+    return s + anoise * (2 * np.random.rand(n) - 1)
+
+
+'''
+ecgsyn implementation
+function [s, ipeaks] = ecgsyn(sfecg,N,Anoise,hrmean,hrstd,lfhfratio,sfint,ti,ai,bi)
+sfecg: sampling freq ecg
+N: heart beat number
+anoise: additive noise
+hrmean
+hrstd
+lfhfratio: LF/HF ratio
+sfint: internal sampling frequency
+ti: angles of extremea [-70 -15 0 15 100] degrees
+ai = z-position of extrema [1.2 -5 30 -7.5 0.75]
+bi = Gaussian width of peaks [0.25 0.1 0.1 0.1 0.4]
+rrjitter: (ajout) irrégularité RR battement par battement, fraction de RR (FA : ~0.2)
+fwave: (ajout) amplitude (mV) des ondes fibrillatoires ajoutées à la ligne de base
+fwave_freq: (ajout) fréquence centrale des ondes f (Hz)
+
+====================================================================
+Original copyrights:
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+
+ecgsyn.m and its dependents are freely availble from Physionet -
+http://www.physionet.org/ - please report any bugs to the authors above.
+====================================================================
+'''
 def ecgsyn(sfecg=256,
            N=256,
            anoise=0,
@@ -17,7 +192,10 @@ def ecgsyn(sfecg=256,
            sfint=512,
            ti=[-70, -15, 0, 15, 100],
            ai=[1.2, -5, 30, -7.5, 0.75], # PQRST
-           bi=[0.25, 0.1, 0.1, 0.1, 0.4] # PQRST
+           bi=[0.25, 0.1, 0.1, 0.1, 0.4], # PQRST
+           rrjitter=0.0,
+           fwave=0.0,
+           fwave_freq=6.0
            ):
 
     # rr: rr process
@@ -26,7 +204,7 @@ def ecgsyn(sfecg=256,
     # ti = angles of extrema[radians]
     # ai = z - position of extrema
     # bi = Gaussian width of peaks
-    
+
     # adjust extrema parameters for mean heart rate
     hrfact = math.sqrt(hrmean / 60)
     hrfact2 = math.sqrt(hrfact)
@@ -45,8 +223,6 @@ def ecgsyn(sfecg=256,
         ti[1] *= hrfact
         ti[3] *= hrfact
         ti[4] *= hrfact2
-
-
 
     # check that sfint is an integer multiple of sfecg
     q = np.round(sfint/sfecg)
@@ -84,12 +260,16 @@ def ecgsyn(sfecg=256,
 
     i = 0
     while i < len(rr):
-        tecg += rr[i]
+        rr_beat = rr[i]
+        if rrjitter > 0:
+            # intervalle RR irrégulier battement par battement (ex. fibrillation atriale)
+            rr_beat = max(rr_beat * (1 + rrjitter * np.random.randn()), 0.2)
+        tecg += rr_beat
         ip = int(np.round(tecg / dt))-1
         for ii in np.arange(i, ip):
             if ii >= len(rr):
                 break
-            rrn[ii] = rr[i]
+            rrn[ii] = rr_beat
         i = ip
     Nt = len(rr)-1
 
@@ -125,6 +305,10 @@ def ecgsyn(sfecg=256,
     zmax = np.max(z)
     zrange = zmax - zmin
     z = (z - zmin) * (1.6) / zrange - 0.4
+
+    # ondes fibrillatoires (FA) : ajoutées après la mise à l'échelle, donc en mV réels
+    if fwave > 0:
+        z = z + fwave * fibrillation_signal(len(z), sfecg, fwave_freq, 0.3)
 
     # include additive uniformly distributed measurement noise
     eta = 2 * np.random.rand(len(z)) - 1
@@ -208,6 +392,10 @@ def detectpeaks(X, thetap, sfecg, ai):
     # Find the local extremum corresponding to each wave
     for i in range(n_peaks):
 
+        # onde absente (ex. onde P en fibrillation atriale) : rien à marquer
+        if abs(ai[i]) < 0.05:
+            continue
+
         indices = np.where(ind0 == i)[0]
 
         for idx in indices:
@@ -282,324 +470,226 @@ def calc_N(hrmean,time_to_draw):
     return max(np.ceil(hrmean/60*time_to_draw),3)
 
 
-PEAK_COLORS = ["#2878B5", "#E69F00", "#D62728", "#2CA02C", "#9467BD"]
-PEAK_LABELS = ["P", "Q", "R", "S", "T"]
-
-
 # ======================================================================
-# Fonctions de génération et d'export, utilisables sans interface graphique
-# (appelées par l'interface matplotlib ci-dessous)
+# MONITEUR : mesures « vitales » tirées du tracé ECG, comme sur un moniteur de chevet
 # ======================================================================
 
-# Paramètres par défaut d'une simulation
-# (wave_P ... wave_T = amplitudes ai des ondes P, Q, R, S, T)
-DEFAULT_PARAMS = {
-    "time_to_draw": 2,
-    "anoise": 0.0,
-    "hrmean": 100,
-    "hrstd": 1.0,
-    "lfhfratio": 0.6,
-    "sfecg": 256,
-    "sfint": 512,
-    "wave_P": 1.2,
-    "wave_Q": -5,
-    "wave_R": 30,
-    "wave_S": -7.5,
-    "wave_T": 0.75,
-    "seed": 0,
-}
-
-# Paramètres réglables : libellé et bornes (utilisés pour les curseurs matplotlib)
-PARAM_SPECS = {
-    "time_to_draw": {"label": "Window of time (s)", "min": 0.1, "max": 10},
-    "hrmean": {"label": "Heart rate (BPM)", "min": 40, "max": 180},
-    "hrstd": {"label": "HR standard deviation", "min": 0, "max": 10},
-    "lfhfratio": {"label": "LF/HF ratio", "min": 0.1, "max": 3},
-    "anoise": {"label": "Noise amplitude", "min": 0, "max": 0.5},
-    "wave_P": {"label": "P amplitude", "min": -20, "max": 30},
-    "wave_Q": {"label": "Q amplitude", "min": -20, "max": 30},
-    "wave_R": {"label": "R amplitude", "min": -20, "max": 50},
-    "wave_S": {"label": "S amplitude", "min": -20, "max": 30},
-    "wave_T": {"label": "T amplitude", "min": -20, "max": 30},
-}
-
-INT_PARAMS = {"sfecg", "sfint", "seed"}
+STATUS_COLORS = {"ok": "#3CFF6B", "warning": "#FFC933", "critical": "#FF4C4C"}
+_LEVEL_RANK = {"ok": 0, "warning": 1, "critical": 2}
 
 
-def check_params(params=None):
+def ecg_readings(t, s, peaks, window, names, kind="sinus"):
     '''
-    Complète les paramètres donnés avec les valeurs par défaut et les vérifie.
-    Lève ValueError si un paramètre est inconnu ou hors bornes.
+    Mesures du moniteur, calculées uniquement sur la partie visible (t <= window) :
+        hr      fréquence cardiaque (battements/min) = 60 / RR moyen entre les pics R
+        rr_ms   intervalle RR moyen (ms)
+        rr_cv   irrégularité : écart-type / moyenne des RR
+        st      niveau du segment ST (mV), mesuré 40 ms après l'onde S (J+40),
+                par rapport à la ligne de base du segment PR ; médiane des battements
+        qt      intervalle QT (ms) : début de Q -> fin de T (méthode de la tangente)
+        qtc     QT corrigé (formule de Bazett : QT / racine(RR en s))
+        rhythm  libellé du rythme ; level : "ok" | "warning" | "critical" ; alarms : liste
+
+    names : noms des ondes dans l'ordre des indices de 'peaks' (["P","Q","R","S","T",...]).
+    Les ondes absentes du preset (ex. pas d'onde P) sont tout simplement non mesurées.
     '''
-    p = dict(DEFAULT_PARAMS)
-    for name, value in (params or {}).items():
-        if name not in DEFAULT_PARAMS:
-            raise ValueError(f"Paramètre inconnu : {name}")
-        value = int(value) if name in INT_PARAMS else float(value)
-        spec = PARAM_SPECS.get(name)
-        if spec and not spec["min"] <= value <= spec["max"]:
-            raise ValueError(f"{name} doit être entre {spec['min']} et {spec['max']}")
-        p[name] = value
-    if p["sfecg"] <= 0 or p["sfint"] <= 0 or p["sfint"] % p["sfecg"] != 0:
-        raise ValueError("sfint doit être un multiple entier de sfecg")
-    return p
+    out = dict(hr=None, rr_ms=None, rr_cv=None, st=None, qt=None, qtc=None,
+               rhythm="ANALYSING...", level="ok", alarms=[])
 
+    if kind == "vf":
+        out.update(rhythm="VENTRICULAR FIBRILLATION", level="critical",
+                   alarms=["NO ORGANIZED RHYTHM"])
+        return out
 
-def generate_ecg(params=None, duration=None):
-    '''
-    Fonction principale : paramètres -> données de l'ECG.
+    fs = 1.0 / (t[1] - t[0])
+    visible = t <= window
 
-    params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
-    duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
-    Renvoie un dictionnaire directement sérialisable en JSON :
-        signal      : "ecg"
-        params      : paramètres complets utilisés
-        readings    : valeurs lues comme sur un moniteur (hr)
-        t           : temps (s)
-        ecg         : amplitude de l'ECG (normalisée)
-        peaks       : marqueur de chaque échantillon (-1, 0..4 = P, Q, R, S, T)
-        peak_labels : nom des marqueurs 0..4
-    '''
-    p = check_params(params)
-    span = p["time_to_draw"] if duration is None else duration
-    # graine fixe : mêmes paramètres -> même courbe
-    np.random.seed(p["seed"])
-    s, peaks = ecgsyn(
-        sfecg=p["sfecg"],
-        N=calc_N(p["hrmean"], span),
-        anoise=p["anoise"],
-        hrmean=p["hrmean"],
-        hrstd=p["hrstd"],
-        lfhfratio=p["lfhfratio"],
-        sfint=p["sfint"],
-        ai=[p[f"wave_{w}"] for w in PEAK_LABELS],
-    )
-    s = np.asarray(s)
-    peaks = np.asarray(peaks).astype(int)
-    t = np.arange(len(s)) / p["sfecg"]
+    def marks(name):
+        if name not in names:
+            return np.array([], dtype=int)
+        return np.where((peaks == names.index(name)) & visible)[0]
 
-    # On ne garde que la fenêtre demandée
-    keep = t <= span
-    t, s, peaks = t[keep], s[keep], peaks[keep]
-
-    # Fréquence cardiaque mesurée à partir des pics R
-    hr = heart_rate(t, peaks)
-
-    return {
-        "signal": "ecg",
-        "params": p,
-        "readings": {"hr": hr},
-        "t": np.round(t, 4).tolist(),
-        "ecg": np.round(s, 4).tolist(),
-        "peaks": peaks.tolist(),
-        "peak_labels": PEAK_LABELS,
-    }
-
-
-def stream_chunk(params, duration, k):
-    '''
-    Morceau de courbe (ondes P, Q, R, S, T) pour l'export en flux (voir stream_export.py) :
-    `duration` secondes générées avec la graine seed + k.
-    Colonnes : value = ECG (mV) + lectures du moniteur (voir ecg_measurements).
-    La fenêtre interactive utilise sa propre version, qui suit aussi les ondes ajoutées.
-    '''
-    p = dict(params)
-    p["seed"] = int(p.get("seed", 0)) + k
-    data = generate_ecg(p, duration=duration)
-    return ecg_chunk(data["t"], data["ecg"], data["peaks"], data["peak_labels"])
-
-
-# Lectures ECG exportées : nom -> nombre de décimales (None = texte)
-ECG_READINGS = {"hr": 1, "rr": 0, "pr": 0, "qrs": 0, "qt": 0, "qtc": 0, "st": 2,
-                "rhythm": None, "alarm": None}
-
-# Limites d'alarme (valeurs par défaut usuelles d'un moniteur)
-HR_LOW, HR_HIGH = 50, 120        # /min
-QTC_HIGH = 500                   # ms
-ST_LIMIT = 0.2                   # mV (= 2 mm sur le papier ECG, limite par défaut usuelle)
-
-
-def ecg_chunk(t, ecg, peaks, labels):
-    '''
-    Ajoute les lectures du moniteur et met le morceau au format de l'export en flux.
-    Les lectures sont mises à jour à chaque pic R, mesurées sur les 10 dernières secondes
-    (battements complets uniquement).
-    '''
-    t, s = np.asarray(t, dtype=float), np.asarray(ecg, dtype=float)
-    peaks = np.asarray(peaks).astype(int)
-    r_index = labels.index("R") if "R" in labels else -2
-    readings = causal_readings(
-        t, np.where(peaks == r_index)[0],
-        lambda a, b: ecg_measurements(t[a:b], s[a:b], peaks[a:b], labels),
-        window=10, decimals=ECG_READINGS)
-    return make_chunk(t, {"value": list(ecg), **readings}, peaks, labels)
-
-
-def ecg_measurements(t, s, peaks, labels):
-    '''
-    Mesures d'un moniteur ECG sur un morceau de courbe (médiane sur les battements complets) :
-        hr     : fréquence cardiaque (/min)
-        rr     : intervalle RR (ms)
-        pr     : début de P -> début du QRS (ms)
-        qrs    : durée du QRS (ms)
-        qt     : début du QRS -> fin de T (ms)
-        qtc    : QT corrigé par la formule de Bazett, QT / sqrt(RR en s) (ms)
-        st     : décalage du segment ST (mV), mesuré 60 ms après la fin du QRS (point J)
-                 (40 ms si FC > 100),
-                 par rapport au segment PR (ligne de base)
-        rhythm : "Sinus rhythm", "Sinus bradycardia", "Sinus tachycardia" ou "No P wave"
-        alarm  : raisons d'alarme séparées par "; " (HR, QTc, ST), None si pas d'alarme
-    Méthodes (sur la courbe lissée sur 20 ms) :
-        - début / fin du QRS : là où la pente redevient faible (< 10 % de la pente
-          maximale du QRS), en partant des pics Q et S ;
-        - début de P et fin de T : méthode de la tangente (tangente au point le plus
-          pentu de l'onde, prolongée jusqu'à la ligne de base), méthode standard du QT ;
-        - ligne de base : niveau du segment PR, juste avant le QRS.
-    Une mesure impossible (onde absente, trop petite ou supprimée) vaut None ;
-    une lecture absente du dictionnaire renvoyé = pas encore assez de battements.
-    '''
-    out = dict.fromkeys(ECG_READINGS)
-    t, s, peaks = np.asarray(t, dtype=float), np.asarray(s, dtype=float), np.asarray(peaks)
-    idx = {w: (np.where(peaks == labels.index(w))[0] if w in labels else np.array([], int))
-           for w in "PQRST"}
-    R = idx["R"]
+    R, Q, S, T, P = marks("R"), marks("Q"), marks("S"), marks("T"), marks("P")
     if len(R) < 2:
-        return {}                                       # pas encore assez de battements
+        return out
 
+    # ---------- fréquence cardiaque ----------
     rr = np.diff(t[R])
-    out["hr"] = float(60 / np.mean(rr))
-    out["rr"] = float(1000 * np.mean(rr))
+    rr_mean = float(np.mean(rr))
+    out["hr"] = 60.0 / rr_mean
+    out["rr_ms"] = rr_mean * 1000
+    out["rr_cv"] = float(np.std(rr) / rr_mean)
 
-    dt = t[1] - t[0]
-    n = len(s)
-    nb = lambda sec: max(1, int(round(sec / dt)))      # secondes -> nombre d'échantillons
-    sm = np.convolve(s, np.ones(nb(0.02)) / nb(0.02), mode="same")   # lissage 20 ms
-    h = nb(0.01)
-    slope = np.zeros(n)                                 # pente (mV/s) sur ±10 ms
-    slope[h:n - h] = (sm[2 * h:] - sm[:n - 2 * h]) / (2 * h * dt)
-    MIN_WAVE = 0.03                                     # mV : en dessous, onde jugée absente
+    # ---------- ST et QT, battement par battement ----------
+    st_list, qt_list = [], []
+    for k, r in enumerate(R):
+        end = R[k + 1] if k + 1 < len(R) else len(s)
 
-    def qrs_edge(i, step, thr):
-        '''Depuis le pic Q (step=-1) ou S (step=+1) : passe la partie pentue, puis
-        s'arrête quand la pente redevient faible. None si on sort du morceau.'''
-        limit = nb(0.08)
-        for _ in range(limit):                          # quitter le sommet du pic (pente ~0)
-            if not 0 < i < n - 1 or abs(slope[i]) >= thr:
-                break
-            i += step
-        while 0 < i < n - 1 and abs(slope[i]) >= thr:
-            i += step
-        return i if 0 < i < n - 1 else None
-
-    def tangent(lo, hi, base, sign):
-        '''Instant (s) où la tangente au point le plus pentu de [lo, hi] coupe la base.
-        sign = +1 : pente montante (début d'une onde positive) ; -1 : pente descendante.'''
-        lo, hi = max(lo, h), min(hi, n - h)
-        if hi - lo < 2:
-            return None
-        m = lo + int(np.argmax(sign * slope[lo:hi]))
-        if sign * slope[m] < 0.05:                      # mV/s : pas de pente dans ce sens
-            return None
-        return t[m] + (base - sm[m]) / slope[m]
-
-    def prominence(i, half):
-        '''Hauteur du pic i par rapport à la moyenne de la courbe à ±half secondes'''
-        a, b = max(0, i - nb(half)), min(n - 1, i + nb(half))
-        return sm[i] - (sm[a] + sm[b]) / 2
-
-    def nearest(wave, lo, hi, last):
-        '''Pic de l'onde `wave` entre les indices lo et hi (le dernier ou le premier)'''
-        c = idx[wave][(idx[wave] > lo) & (idx[wave] < hi)]
-        return None if len(c) == 0 else int(c[-1] if last else c[0])
-
-    pr, qrs, qt, st, has_p = [], [], [], [], []
-    for k, r in enumerate(R[:-1]):                      # le dernier battement n'est pas complet
-        nxt = R[k + 1]
-        q = nearest("Q", r - nb(0.12), r, last=True)
-        sw = nearest("S", r, r + nb(0.12), last=False)
-        if q is None or sw is None:
+        # ligne de base = segment PR, juste avant l'onde Q
+        q = Q[(Q < r) & (Q > r - round(0.15 * fs))]
+        base_i = q[-1] - round(0.02 * fs) if len(q) else r - round(0.06 * fs)
+        if base_i < 0:
             continue
-        thr = 0.1 * np.max(np.abs(slope[q:sw + 1]))
-        on, off = qrs_edge(q, -1, thr), qrs_edge(sw, +1, thr)
-        if on is None or off is None:
-            continue
-        base = float(np.mean(sm[max(0, on - nb(0.02)):on + 1]))   # segment PR
-        qrs.append(1000 * (t[off] - t[on]))
+        base = s[base_i]
 
-        # ST : par rapport au segment PR, 60 ms après le point J (fin du QRS),
-        # 40 ms si FC > 100 (le segment ST raccourcit), moyenné sur 20 ms
-        st_pt = off + nb(0.06 if out["hr"] <= 100 else 0.04)
-        if st_pt + nb(0.01) < n:
-            st.append(np.mean(sm[st_pt - nb(0.01):st_pt + nb(0.01) + 1]) - base)
+        # ST : 40 ms après l'onde S (sinon 80 ms après R)
+        sj = S[(S > r) & (S < r + round(0.15 * fs))]
+        st_i = sj[0] + round(0.04 * fs) if len(sj) else r + round(0.08 * fs)
+        if st_i < len(s):
+            st_list.append(s[st_i] - base)
 
-        # P : présente si elle dépasse MIN_WAVE par rapport à la courbe autour d'elle
-        p = nearest("P", on - nb(0.4), on, last=True)
-        p_amp = prominence(p, 0.08) if p is not None else 0.0
-        p_ok = abs(p_amp) >= MIN_WAVE
-        has_p.append(p_ok)
-        if p_ok:
-            p_on = tangent(p - nb(0.15), p, base, np.sign(p_amp))
-            if p_on is not None and 0.04 < t[on] - p_on < 0.4:
-                pr.append(1000 * (t[on] - p_on))
+        # QT : méthode de la tangente sur la pente la plus raide qui suit le sommet de T
+        tp = T[(T > r) & (T < end)]
+        if len(tp):
+            a = tp[0]
+            b = min(a + round(0.12 * fs), end - 1)
+            if b - a >= 3:
+                d = np.gradient(s[a:b + 1]) * fs                   # mV/s
+                m = int(np.argmin(d) if s[a] >= base else np.argmax(d))
+                if abs(d[m]) > 1e-3:
+                    t_end = t[a + m] + (base - s[a + m]) / d[m]
+                    q_on = q[-1] - round(0.02 * fs) if len(q) else r - round(0.04 * fs)
+                    qt = t_end - t[max(q_on, 0)]
+                    if 0.2 < qt < 0.7:
+                        qt_list.append(qt)
 
-        # T : fin par la tangente sur la descente (ou la remontée si T est négative),
-        # sans dépasser la P suivante
-        tw = nearest("T", off, nxt, last=False)
-        if tw is not None and abs(sm[tw] - base) >= MIN_WAVE:
-            next_p = nearest("P", tw, nxt, last=False)
-            hi = min(tw + nb(0.25), next_p if next_p is not None else nxt, nxt)
-            t_end = tangent(tw, hi, base, -np.sign(sm[tw] - base))
-            if t_end is not None and t[tw] < t_end < t[nxt]:
-                qt.append(1000 * (t_end - t[on]))
+    if st_list:
+        out["st"] = float(np.median(st_list))
+    if qt_list:
+        qt = float(np.median(qt_list))
+        out["qt"] = qt * 1000
+        out["qtc"] = qt / np.sqrt(rr_mean) * 1000
 
-    if not qrs:
-        # aucun battement complet dans le morceau : seules FC et RR sont mesurables,
-        # les autres lectures gardent leur valeur précédente
-        return {"hr": out["hr"], "rr": out["rr"]}
+    # ---------- rythme et alarmes ----------
+    hr, cv = out["hr"], out["rr_cv"]
+    p_defined = "P" in names
+    p_present = (len(P) > 0) if p_defined else True
 
-    med = lambda x: float(np.median(x)) if len(x) else None
-    out.update(pr=med(pr), qrs=med(qrs), qt=med(qt), st=med(st))
-    if out["qt"] is not None:
-        out["qtc"] = out["qt"] / np.sqrt(np.mean(rr))
-
-    hr = out["hr"]
-    if has_p and np.mean(has_p) < 0.5:
-        out["rhythm"] = "No P wave"
-    elif hr < 60:
-        out["rhythm"] = "Sinus bradycardia"
-    elif hr > 100:
-        out["rhythm"] = "Sinus tachycardia"
-    else:
-        out["rhythm"] = "Sinus rhythm"
-
+    level = "ok"
     alarms = []
-    if hr < HR_LOW:
-        alarms.append(f"HR low (<{HR_LOW})")
-    if hr > HR_HIGH:
-        alarms.append(f"HR high (>{HR_HIGH})")
-    if out["qtc"] is not None and out["qtc"] > QTC_HIGH:
-        alarms.append(f"QTc > {QTC_HIGH} ms")
-    if out["st"] is not None and abs(out["st"]) > ST_LIMIT:
-        alarms.append("ST elevation" if out["st"] > 0 else "ST depression")
-    out["alarm"] = "; ".join(alarms) or None
+
+    def raise_level(new):
+        nonlocal level
+        if _LEVEL_RANK[new] > _LEVEL_RANK[level]:
+            level = new
+
+    if cv >= 0.10 and not p_present:
+        rhythm = "ATRIAL FIBRILLATION"
+        raise_level("warning")
+    elif hr > 100:
+        rhythm = "SINUS TACHYCARDIA" if p_present else "TACHYCARDIA"
+        raise_level("warning")
+    elif hr < 60:
+        rhythm = "SINUS BRADYCARDIA" if p_present else "BRADYCARDIA"
+        raise_level("warning")
+    elif cv >= 0.10:
+        rhythm = "IRREGULAR RHYTHM"
+        raise_level("warning")
+    else:
+        rhythm = "SINUS RHYTHM"
+
+    if out["st"] is not None:
+        # seuils volontairement prudents : mesure sur une seule dérivation simulée,
+        # et les ondes f de la FA font varier le niveau de ST de quelques centièmes de mV
+        if out["st"] >= 0.20:
+            alarms.append("ST ELEVATION")
+            raise_level("critical")
+        elif out["st"] <= -0.15:
+            alarms.append("ST DEPRESSION")
+            raise_level("warning")
+    if out["qtc"] is not None and out["qtc"] > 480:     # QTc > 480 ms : allongé ; > 500 : à risque
+        alarms.append("LONG QT")
+        raise_level("critical" if out["qtc"] > 500 else "warning")
+
+    out.update(rhythm=rhythm, level=level, alarms=alarms)
     return out
 
 
-def heart_rate(t, peaks, r_index=2):
-    '''Fréquence cardiaque (/min) à partir des pics R, None s'il y en a moins de 2'''
-    r = np.where(np.asarray(peaks) == r_index)[0]
-    return float(60 / np.mean(np.diff(np.asarray(t)[r]))) if len(r) >= 2 else None
+def format_readings(r):
+    '''Texte à valeurs fixes du moniteur (police monospace)'''
+    def f(v, fmt, dash):
+        return dash if v is None else fmt.format(v)
+    return (f"HR   {f(r['hr'], '{:4.0f}', '  --')} /min\n"
+            f"RR   {f(r['rr_ms'], '{:4.0f}', '  --')} ms\n"
+            f"ST  {f(r['st'], '{:+5.2f}', '   --')} mV\n"
+            f"QT   {f(r['qt'], '{:4.0f}', '  --')} ms\n"
+            f"QTc  {f(r['qtc'], '{:4.0f}', '  --')} ms")
+
+
+def format_status(r):
+    '''Libellé du rythme + alarmes'''
+    return "\n".join([r["rhythm"]] + r["alarms"])
 
 
 # ======================================================================
-# Interface interactive matplotlib
+# EXPORT EN FLUX (bouton « Start export », voir stream_export.py)
 # ======================================================================
 
+# Lectures du moniteur exportées : nom -> nombre de décimales (None = texte / liste)
+ECG_STREAM_READINGS = {"hr": 1, "rr_ms": 0, "rr_cv": 3, "st": 3, "qt": 0, "qtc": 0,
+                       "rhythm": None, "level": None, "alarms": None}
 
-def interactive_ecg():
+# Unités des colonnes exportées (écrites dans la ligne « parameters »)
+ECG_STREAM_UNITS = {"value": "mV", "hr": "/min", "rr_ms": "ms", "rr_cv": "SD/mean of RR",
+                    "st": "mV", "qt": "ms", "qtc": "ms (Bazett)",
+                    "ti": "degrees", "ai": "z amplitude", "bi": "Gaussian width"}
+
+
+def ecg_stream_chunk(params, waves, duration):
+    '''
+    Morceau de `duration` secondes pour l'export en flux, généré avec les paramètres
+    actuels de l'interface :
+        params : hrmean, hrstd, lfhfratio, rrjitter, fwave, anoise, kind, sfecg, sfint
+        waves  : liste de (nom, ti, ai, bi) des ondes actives
+    Colonnes : value = ECG (mV) + lectures du moniteur (ECG_STREAM_READINGS), mises à jour
+    à chaque pic R (toutes les secondes s'il n'y a pas d'onde R, ex. fibrillation
+    ventriculaire), mesurées sur les 10 dernières secondes de courbe.
+    mark = nom de l'onde (P, Q, R, S, T, ST, U...) au sommet de chaque onde.
+    '''
+    p = params
+    names = [w[0] for w in waves]
+    sfecg = int(p["sfecg"])
+    if p["kind"] == "vf":
+        sig = vfsyn(sfecg=sfecg, duration=duration + 1, amp=p["fwave"],
+                    irregularity=p["rrjitter"], anoise=p["anoise"])
+        peaks = -np.ones(len(sig))
+    else:
+        sig, peaks = ecgsyn(
+            sfecg=sfecg, N=calc_N(p["hrmean"], duration) + 2, anoise=p["anoise"],
+            hrmean=p["hrmean"], hrstd=p["hrstd"], lfhfratio=p["lfhfratio"],
+            sfint=int(p["sfint"]),
+            ti=[w[1] for w in waves], ai=[w[2] for w in waves], bi=[w[3] for w in waves],
+            rrjitter=p["rrjitter"], fwave=p["fwave"])
+    sig = np.asarray(sig, dtype=float)
+    peaks = np.asarray(peaks).astype(int)
+    t = np.arange(len(sig)) / sfecg
+
+    keep = t < duration
+    t, sig, peaks = t[keep], sig[keep], peaks[keep]
+
+    if p["kind"] != "vf" and "R" in names:
+        update_idx = np.where(peaks == names.index("R"))[0]
+    else:
+        update_idx = np.arange(0, len(t), sfecg)
+
+    def measure(a, b):
+        if b - a < 2:
+            return {}
+        return ecg_readings(t[a:b], sig[a:b], peaks[a:b], t[b - 1], names, p["kind"])
+
+    readings = causal_readings(t, update_idx, measure, window=10, decimals=ECG_STREAM_READINGS)
+    return make_chunk(t, {"value": np.round(sig, 4).tolist(), **readings}, peaks, names)
+
+
+def interactive_ecg(fig=None):
+    '''
+    Interface interactive complète.
+    fig : figure matplotlib où dessiner l'interface (utilisé par monitor.py) ;
+          None = ouvre sa propre fenêtre (plt.show()).
+    '''
 
     import matplotlib.pyplot as plt
-    from matplotlib.widgets import Slider, Button
+    from matplotlib.widgets import Slider, Button, RadioButtons
     import numpy as np
 
     # ==========================================
@@ -611,17 +701,21 @@ def interactive_ecg():
     params = {
         "time_to_draw": 5,
         "anoise": 0.0,
-        "hrmean": 100,
+        "hrmean": 70,
         "hrstd": 1.0,
         "lfhfratio": 0.6,
+        "rrjitter": 0.0,
+        "fwave": 0.0,
+        "kind": "sinus",
         "sfecg": 256,
         "sfint": 512
     }
 
-    # Each wave is independently configurable
-    ti = [-70, -15, 0, 15, 100]
-    ai = [1.2, -5, 30, -7.5, 0.75]
-    bi = [0.25, 0.1, 0.1, 0.1, 0.4]
+    # Each wave is independently configurable (rempli par le preset au démarrage)
+    ti = [w[1] for w in HEALTHY_WAVES]
+    ai = [w[2] for w in HEALTHY_WAVES]
+    bi = [w[3] for w in HEALTHY_WAVES]
+    wave_names = list(DEFAULT_WAVE_NAMES)
 
     peak_colors = [
         "#2878B5",
@@ -640,23 +734,39 @@ def interactive_ecg():
 
     def generate():
 
-        N = calc_N(
-            params["hrmean"],
-            params["time_to_draw"]
-        )
+        if params["kind"] == "vf":
 
-        s, peaks = ecgsyn(
-            sfecg=params["sfecg"],
-            N=N,
-            anoise=params["anoise"],
-            hrmean=params["hrmean"],
-            hrstd=params["hrstd"],
-            lfhfratio=params["lfhfratio"],
-            sfint=params["sfint"],
-            ti=ti.copy(),
-            ai=ai.copy(),
-            bi=bi.copy()
-        )
+            # fibrillation ventriculaire : pas de QRS, sliders PQRST et rythme inutilisés
+            s = vfsyn(
+                sfecg=params["sfecg"],
+                duration=params["time_to_draw"] + 1,
+                amp=params["fwave"],
+                irregularity=params["rrjitter"],
+                anoise=params["anoise"]
+            )
+            peaks = -np.ones(len(s))
+
+        else:
+
+            N = calc_N(
+                params["hrmean"],
+                params["time_to_draw"]
+            )
+
+            s, peaks = ecgsyn(
+                sfecg=params["sfecg"],
+                N=N,
+                anoise=params["anoise"],
+                hrmean=params["hrmean"],
+                hrstd=params["hrstd"],
+                lfhfratio=params["lfhfratio"],
+                sfint=params["sfint"],
+                ti=ti.copy(),
+                ai=ai.copy(),
+                bi=bi.copy(),
+                rrjitter=params["rrjitter"],
+                fwave=params["fwave"]
+            )
 
         t = np.arange(len(s)) / params["sfecg"]
 
@@ -664,33 +774,13 @@ def interactive_ecg():
 
     t, s, peaks = generate()
 
-    def ui_stream_chunk(duration, k):
-        '''Morceau de courbe avec les paramètres et les ondes actuels de la fenêtre'''
-        s, peaks = ecgsyn(
-            sfecg=params["sfecg"],
-            N=calc_N(params["hrmean"], duration),
-            anoise=params["anoise"],
-            hrmean=params["hrmean"],
-            hrstd=params["hrstd"],
-            lfhfratio=params["lfhfratio"],
-            sfint=params["sfint"],
-            ti=ti.copy(),
-            ai=ai.copy(),
-            bi=bi.copy()
-        )
-        t = np.arange(len(s)) / params["sfecg"]
-        keep = t <= duration
-        return ecg_chunk(t[keep], np.round(s[keep], 4).tolist(),
-                         np.asarray(peaks)[keep], names[:len(ti)])
-
-    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
-    exporter = StreamExporter("ecg", ui_stream_chunk)
-
     # ==========================================
     # FIGURE
     # ==========================================
 
-    fig = plt.figure(figsize=(16, 11))
+    standalone = fig is None
+    if standalone:
+        fig = plt.figure(figsize=(16, 11))
 
     fig.suptitle(
         "Interactive ECGSYN Waveform Editor",
@@ -703,9 +793,7 @@ def interactive_ecg():
     # ECG PLOT
     # ==========================================
 
-    ax = fig.add_axes([0.09, 0.57, 0.85, 0.34])
-
-    names = ["P","Q","R","S","T","U","V","W","X","Y","Z"]
+    ax = fig.add_axes([0.07, 0.60, 0.67, 0.31])
 
     line, = ax.plot(
         t,
@@ -724,7 +812,7 @@ def interactive_ecg():
             [],
             color=peak_colors[i],
             s=35,
-            label=names[i],
+            label=wave_names[i],
             zorder=5
         )
 
@@ -752,7 +840,35 @@ def interactive_ecg():
     ax.grid(which="major", color="#E6A0A0", linewidth=0.5)
     ax.grid(which="minor", color="#F5DADA", linewidth=0.2)
 
-    ax.legend(loc="upper right", ncol=4, fontsize=8)
+    def refresh_legend():
+        # seulement les ondes actives, avec le nom du preset (P, Q, R, S, T, ST, U...)
+        n = len(ti)
+        if n == 0:
+            leg = ax.get_legend()
+            if leg is not None:
+                leg.remove()
+            return
+        for i in range(MAX_PEAKS):
+            markers[i].set_label(wave_names[i])
+        ax.legend(handles=markers[:n], loc="upper right", ncol=4, fontsize=8)
+
+    refresh_legend()
+
+    # Affichage façon moniteur (vert = ECG / FC, comme sur un moniteur de chevet)
+    monitor = fig.text(
+        0.765, 0.905, "", fontsize=14, family="monospace",
+        color=STATUS_COLORS["ok"], fontweight="bold", va="top", ha="left",
+        bbox=dict(facecolor="black", edgecolor="#555555",
+                  boxstyle="round,pad=0.6"),
+    )
+
+    # Rythme + alarmes : vert = normal, orange = à surveiller, rouge = critique
+    status = fig.text(
+        0.765, 0.735, "", fontsize=10.5, family="monospace",
+        color=STATUS_COLORS["ok"], fontweight="bold", va="top", ha="left",
+        bbox=dict(facecolor="black", edgecolor="#555555",
+                  boxstyle="round,pad=0.6"),
+    )
 
     # ==========================================
     # GLOBAL PARAMETERS
@@ -765,6 +881,8 @@ def interactive_ecg():
         ("hrmean", "Heart rate (BPM)", 40, 180),
         ("hrstd", "HR variability", 0, 10),
         ("lfhfratio", "LF/HF ratio", 0.1, 3),
+        ("rrjitter", "RR irregularity", 0, 0.4),
+        ("fwave", "Fibrillation amp. (mV)", 0, 1.0),
         ("anoise", "Noise amplitude", 0, 0.5)
     ]
 
@@ -772,8 +890,8 @@ def interactive_ecg():
 
         slider_ax = fig.add_axes([
             0.17,
-            0.49 - i * 0.035,
-            0.68,
+            0.52 - i * 0.03,
+            0.50,
             0.018
         ])
 
@@ -793,15 +911,15 @@ def interactive_ecg():
 
     fig.text(
         0.09,
-        0.305,
+        0.31,
         "WAVEFORM EDITOR",
         fontsize=13,
         fontweight="bold"
     )
 
-    fig.text(0.16, 0.275, "Position (ti)", fontsize=10)
-    fig.text(0.46, 0.275, "Amplitude (ai)", fontsize=10)
-    fig.text(0.76, 0.275, "Width (bi)", fontsize=10)
+    fig.text(0.16, 0.285, "Position (ti)", fontsize=10)
+    fig.text(0.46, 0.285, "Amplitude (ai)", fontsize=10)
+    fig.text(0.76, 0.285, "Width (bi)", fontsize=10)
 
 
     def release_mouse_if_needed(fig):
@@ -815,16 +933,14 @@ def interactive_ecg():
 
     def create_peak_slider(i):
 
-        y = 0.245 - i * 0.020
+        y = 0.255 - i * 0.0205
 
         # Position
         ax_ti = fig.add_axes([0.12, y, 0.23, 0.018])
 
-        
-
         slider_ti = Slider(
             ax_ti,
-            names[i],
+            wave_names[i],
             -180,
             180,
             valinit=ti[i] if i < len(ti) else 0
@@ -874,6 +990,29 @@ def interactive_ecg():
         peak_axes.append(axes)
 
     # ==========================================
+    # EXPORT EN FLUX
+    # ==========================================
+
+    def active_waves():
+        return [(wave_names[i], ti[i], ai[i], bi[i]) for i in range(len(ti))]
+
+    def export_info():
+        # tous les paramètres utilisés pour générer la courbe exportée
+        info = {"preset": current["preset"], "kind": params["kind"],
+                "sfecg": params["sfecg"], "sfint": params["sfint"]}
+        for key in ("hrmean", "hrstd", "lfhfratio", "rrjitter", "fwave", "anoise"):
+            info[key] = round(float(params[key]), 4)
+        info["waves"] = [{"name": n, "ti": round(float(a), 3), "ai": round(float(b), 4),
+                          "bi": round(float(c), 4)} for n, a, b, c in active_waves()]
+        info["units"] = ECG_STREAM_UNITS
+        return info
+
+    exporter = StreamExporter(
+        "ecg",
+        lambda duration, k: ecg_stream_chunk(dict(params), active_waves(), duration),
+        info_fn=export_info)
+
+    # ==========================================
     # UPDATE FUNCTION
     # ==========================================
 
@@ -887,7 +1026,6 @@ def interactive_ecg():
             return
 
         updating = True
-        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
 
         try:
 
@@ -901,6 +1039,8 @@ def interactive_ecg():
                 ti[i] = peak_sliders[i]["ti"].val
                 ai[i] = peak_sliders[i]["ai"].val
                 bi[i] = peak_sliders[i]["bi"].val
+
+            exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
 
             # Generate new ECG
             t_new, s_new, peaks_new = generate()
@@ -937,6 +1077,17 @@ def interactive_ecg():
                 max(2, np.max(s_new) + 0.2)
             )
 
+            # Moniteur en direct : recalculé à chaque changement de curseur ou de preset
+            readings = ecg_readings(t_new, s_new, peaks_new, params["time_to_draw"],
+                                    wave_names[:len(ti)], params["kind"])
+            color = STATUS_COLORS[readings["level"]]
+            monitor.set_text(format_readings(readings))
+            monitor.set_color(STATUS_COLORS["critical"] if params["kind"] == "vf" else
+                              STATUS_COLORS["ok"])
+            status.set_text(format_status(readings))
+            status.set_color(color)
+            status.get_bbox_patch().set_edgecolor(color)
+
             fig.canvas.draw_idle()
 
         except Exception as e:
@@ -957,6 +1108,81 @@ def interactive_ecg():
 
         for slider in group.values():
             slider.on_changed(update)
+
+    # ==========================================
+    # PRESETS
+    # ==========================================
+
+    current = {"preset": DEFAULT_PRESET}
+
+    def set_title():
+        title = f"Synthetic ECG — {current['preset']}"
+        if params["kind"] == "vf":
+            title += "   (no organized rhythm: heart rate and PQRST sliders unused)"
+        ax.set_title(title, fontsize=14)
+
+    def set_slider(slider, value):
+        # le repère rouge (valeur initiale) suit la valeur du preset
+        slider.valinit = value
+        slider.vline.set_xdata([value, value])
+        slider.set_val(value)
+
+    def apply_preset(name):
+
+        release_mouse_if_needed(fig)
+
+        p = preset_params(name)
+        waves = p["waves"]
+        current["preset"] = name
+        params["kind"] = p["kind"]
+
+        all_sliders = list(global_sliders.values())
+        for group in peak_sliders:
+            all_sliders += list(group.values())
+
+        # pas de redessin pendant le réglage groupé des curseurs
+        for slider in all_sliders:
+            slider.eventson = False
+
+        for key in ("hrmean", "hrstd", "lfhfratio", "rrjitter", "fwave", "anoise"):
+            set_slider(global_sliders[key], p[key])
+            params[key] = p[key]
+
+        ti[:] = [w[1] for w in waves]
+        ai[:] = [w[2] for w in waves]
+        bi[:] = [w[3] for w in waves]
+
+        for i, group in enumerate(peak_sliders):
+
+            active = i < len(waves)
+            wave_names[i] = waves[i][0] if active else DEFAULT_WAVE_NAMES[i]
+
+            if active:
+                set_slider(group["ti"], waves[i][1])
+                set_slider(group["ai"], waves[i][2])
+                set_slider(group["bi"], waves[i][3])
+
+            group["ti"].label.set_text(wave_names[i])
+
+            for slider in group.values():
+                slider.ax.set_visible(active)
+                slider.set_active(active)
+
+        for slider in all_sliders:
+            slider.eventson = True
+
+        refresh_legend()
+        set_title()
+        update()
+
+        fig.canvas.draw_idle()
+
+    fig.text(0.76, 0.555, "CLINICAL PRESETS", fontsize=12, fontweight="bold")
+    radio_ax = fig.add_axes([0.755, 0.33, 0.235, 0.22])
+    radio = RadioButtons(radio_ax, list(PRESETS.keys()),
+                         radio_props={"s": [110] * len(PRESETS)},
+                         label_props={"fontsize": [12.5] * len(PRESETS)})
+    radio.on_clicked(apply_preset)
 
     # ==========================================
     # ADD PEAK BUTTON
@@ -990,13 +1216,27 @@ def interactive_ecg():
         ti.append(new_ti)
         ai.append(new_ai)
         bi.append(new_bi)
+        wave_names[i] = DEFAULT_WAVE_NAMES[i]
 
         group = peak_sliders[i]
+
+        # les curseurs prennent les valeurs par défaut de la nouvelle onde
+        # (sinon ils gardent celles d'une onde supprimée ou d'un autre preset)
+        for slider in group.values():
+            slider.eventson = False
+        group["ti"].set_val(new_ti)
+        group["ai"].set_val(new_ai)
+        group["bi"].set_val(new_bi)
+        for slider in group.values():
+            slider.eventson = True
+
+        group["ti"].label.set_text(wave_names[i])
 
         for slider in group.values():
             slider.ax.set_visible(True)
             slider.set_active(True)
 
+        refresh_legend()
         update()
 
         fig.canvas.draw_idle()
@@ -1030,6 +1270,7 @@ def interactive_ecg():
         ti.pop()
         ai.pop()
         bi.pop()
+        wave_names[i] = DEFAULT_WAVE_NAMES[i]
 
         group = peak_sliders[i]
 
@@ -1042,6 +1283,7 @@ def interactive_ecg():
             np.empty((0, 2))
         )
 
+        refresh_legend()
         update()
 
         fig.canvas.draw_idle()
@@ -1060,66 +1302,11 @@ def interactive_ecg():
         color="#D9EAF7"
     )
 
-    
-
     def reset(event):
 
-        release_mouse_if_needed(fig)
-
-        global_defaults = {
-            "time_to_draw": 5,
-            "hrmean": 100,
-            "hrstd": 1,
-            "lfhfratio": 0.6,
-            "anoise": 0
-        }
-
-        defaults_ti = [-70, -15, 0, 15, 100]
-        defaults_ai = [1.2, -5, 30, -7.5, 0.75]
-        defaults_bi = [0.25, 0.1, 0.1, 0.1, 0.4]
-
-        # Temporarily disable update callbacks
-        for slider in global_sliders.values():
-            slider.eventson = False
-
-        for group in peak_sliders:
-            for slider in group.values():
-                slider.eventson = False
-
-        # Restore global parameters
-        for name, value in global_defaults.items():
-            global_sliders[name].set_val(value)
-            params[name] = value
-
-        # Restore PQRST
-        ti[:] = defaults_ti
-        ai[:] = defaults_ai
-        bi[:] = defaults_bi
-
-        # Restore slider values and visibility
-        for i, group in enumerate(peak_sliders):
-
-            active = i < 5
-
-            for slider in group.values():
-                slider.ax.set_visible(active)
-
-            if active:
-                group["ti"].set_val(defaults_ti[i])
-                group["ai"].set_val(defaults_ai[i])
-                group["bi"].set_val(defaults_bi[i])
-
-        # Re-enable callbacks
-        for slider in global_sliders.values():
-            slider.eventson = True
-
-        for group in peak_sliders:
-            for slider in group.values():
-                slider.eventson = True
-
-        update()
-
-        fig.canvas.draw_idle()
+        # revient sur le preset « Healthy heart » (durée de la fenêtre incluse)
+        global_sliders["time_to_draw"].set_val(5)
+        radio.set_active(0)
 
     reset_button.on_clicked(reset)
 
@@ -1127,16 +1314,23 @@ def interactive_ecg():
     # EXPORT BUTTON (flux temps réel)
     # ==========================================
 
+    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
     export_button = add_stream_button(fig, exporter, [0.66, 0.010, 0.16, 0.04], (0.39, 0.025))
 
-    reset(0)
+    apply_preset(DEFAULT_PRESET)
 
+    # références gardées pour les tests / scripts
+    fig._ecg_controls = dict(radio=radio, apply_preset=apply_preset, params=params)
 
     # ==========================================
     # DISPLAY
     # ==========================================
 
-    plt.show()
+    if standalone:
+        plt.show()
+    else:
+        fig.widgets_refs = dict(locals())   # garde les curseurs et boutons en vie (voir monitor.py)
+
 
 if __name__ == "__main__":
     interactive_ecg()

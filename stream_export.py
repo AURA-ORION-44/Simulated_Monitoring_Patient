@@ -24,6 +24,14 @@ Exemple de lignes :
             entre deux mises à jour ; null tant qu'aucune mesure n'est possible
     mark  : nom du point de contrôle (pic P/Q/R/S/T, phase...), null sinon
 
+Si le simulateur fournit info_fn (cas de l'ECG), le fichier contient aussi des lignes
+« paramètres », écrites au début de l'export puis à chaque changement de paramètres
+(curseur, preset...), juste avant le premier échantillon généré avec ces paramètres :
+    {"type": "ecg", "time": "...", "record": "parameters", "preset": "Healthy heart", ...}
+    record : "parameters" (les lignes d'échantillons n'ont pas ce champ)
+    time   : instant à partir duquel ces paramètres s'appliquent
+    autres champs : tous les paramètres utilisés pour générer la suite de la courbe
+
 La courbe est générée par morceaux de CHUNK_SECONDS secondes, chacun avec une
 nouvelle graine aléatoire. Si on bouge un curseur pendant l'export, la suite du
 flux est régénérée immédiatement avec les nouveaux paramètres ; le temps continue
@@ -117,12 +125,15 @@ class StreamExporter:
     signal_type : valeur du champ "type" de chaque ligne
     chunk_fn    : chunk_fn(duration, k) -> dict renvoyé par make_chunk(),
                   le k-ième morceau de `duration` secondes (k sert de graine)
+    info_fn     : (optionnel) info_fn() -> dict de tous les paramètres utilisés,
+                  écrit dans une ligne « parameters » au début et à chaque changement
     '''
 
     def __init__(self, signal_type, chunk_fn, folder="exports",
-                 chunk_seconds=CHUNK_SECONDS):
+                 chunk_seconds=CHUNK_SECONDS, info_fn=None):
         self.signal_type = signal_type
         self.chunk_fn = chunk_fn
+        self.info_fn = info_fn
         self.folder = folder
         self.chunk_seconds = chunk_seconds
         self.file = None
@@ -152,6 +163,7 @@ class StreamExporter:
         self.k = 0               # numéro du morceau (graine)
         self.lines_written = 0
         self.last = {}           # dernières lectures écrites (colonnes "hold")
+        self.info_pending = self.info_fn is not None   # ligne « parameters » à écrire
         return self.path
 
     def stop(self):
@@ -165,6 +177,8 @@ class StreamExporter:
             if self.pos < len(self.chunk["t"]):
                 self.next_offset = float(self.chunk["t"][self.pos])
             self.chunk = None
+        if self.running and self.info_fn is not None:
+            self.info_pending = True
 
     def _load_chunk(self):
         c = self.chunk_fn(self.chunk_seconds, self.k)
@@ -175,6 +189,13 @@ class StreamExporter:
         c["t"] = self.next_offset + c["t"]
         self.next_offset = float(c["t"][-1] + dt)
         self.chunk, self.pos = c, 0
+
+    def _info_line(self):
+        '''Ligne « parameters » : paramètres utilisés à partir de next_offset'''
+        stamp = self.start_datetime + timedelta(seconds=self.next_offset)
+        row = {"type": self.signal_type, "time": stamp.isoformat(timespec="milliseconds"),
+               "record": "parameters", **self.info_fn()}
+        return json.dumps(row, ensure_ascii=False)
 
     def _lines(self, start, end):
         c = self.chunk
@@ -200,6 +221,9 @@ class StreamExporter:
         lines = []
         while True:
             if self.chunk is None or self.pos >= len(self.chunk["t"]):
+                if self.info_pending:
+                    lines.append(self._info_line())
+                    self.info_pending = False
                 self._load_chunk()
             end = int(np.searchsorted(self.chunk["t"], elapsed, side="right"))
             if end > self.pos:

@@ -8,6 +8,9 @@ Chacun peut être utilisé de deux façons :
 1. via une fenêtre interactive matplotlib (curseurs, presets, boutons) ;
 2. directement en Python, via des fonctions de génération et d'export en flux.
 
+Le moniteur `monitor.py` regroupe les quatre fenêtres dans une seule : un bouton par signal
+(ECG, SpO2, ABP, CO2), une interface affichée à la fois (voir `README.md`).
+
 | Fichier | Signal | Nom court |
 |---|---|---|
 | `capnography.py` | Capnogramme (CO2 expiré) | `capno` |
@@ -15,18 +18,17 @@ Chacun peut être utilisé de deux façons :
 | `spo2.py` | Oxymétrie de pouls (pléthysmogramme + SpO2) | `spo2` |
 | `ecg.py` | Électrocardiogramme (ECGSYN) | `ecg` |
 | `stream_export.py` | Export en flux (temps réel) commun aux quatre signaux | — |
+| `monitor.py` | Moniteur : les quatre interfaces dans une seule fenêtre | — |
 
 ---
 
 ## 1. Prérequis
 
-- Python **3.10 ou plus**
-- Dépendances :
+- [uv](https://docs.astral.sh/uv/) : installe Python 3.13 et les dépendances (`numpy`, `scipy`,
+  `matplotlib`, voir `pyproject.toml`) :
 
-```
-numpy
-scipy
-matplotlib
+```bash
+uv sync
 ```
 
 ---
@@ -34,7 +36,8 @@ matplotlib
 ## 2. Utilisation en local (fenêtre matplotlib)
 
 ```bash
-py capnography.py           # ou pression_arterielle.py, spo2.py, ecg.py
+uv run python monitor.py        # les quatre signaux dans une seule fenêtre
+uv run python capnography.py    # ou pression_arterielle.py, spo2.py, ecg.py : un seul signal
 ```
 
 Boutons disponibles dans chaque fenêtre :
@@ -45,9 +48,11 @@ Boutons disponibles dans chaque fenêtre :
 | **Hide points / Show points** | Cache ou affiche les points de contrôle de la courbe (et leur légende) |
 | **Reset** | Remet tous les curseurs à leur valeur initiale |
 | **New beats / New breaths** | Génère une nouvelle courbe aléatoire avec les mêmes paramètres |
-| *Clinical presets* | Applique des paramètres typiques d'une situation clinique (sauf ECG) |
+| *Clinical presets* | Applique des paramètres typiques d'une situation clinique |
 
-La fenêtre ECG a ses propres boutons : **+ Add wave**, **- Remove wave**, **Reset** et **Start export**.
+La fenêtre ECG a ses propres boutons : **+ Add wave**, **- Remove wave**, **Reset**, **Start export**
+et les *Clinical presets* (Healthy heart, Atrial fibrillation, Ventricular fibrillation,
+Tachycardia, Myocardial infarction (STEMI), Stroke (AVC)) ; **Reset** revient au preset Healthy heart.
 
 ### Le bouton « Start export »
 
@@ -72,13 +77,15 @@ le nombre de lignes et le chemin du fichier.
   utilise immédiatement les nouveaux paramètres ; le temps continue d'augmenter normalement.
 - La courbe est générée par morceaux de 20 s (`CHUNK_SECONDS` dans `stream_export.py`),
   chacun avec une nouvelle graine aléatoire.
-- L'export ECG suit les ondes de la fenêtre, y compris celles ajoutées avec « + Add wave ».
+- L'export ECG suit les ondes de la fenêtre, y compris celles ajoutées avec « + Add wave »,
+  et le fichier contient tous les paramètres utilisés (lignes « parameters », voir section 3).
 
 ---
 
 ## 3. Format d'export : JSON Lines (`.jsonl`)
 
-Un objet JSON **par ligne**, une ligne par échantillon. Chaque ligne est un JSON valide à
+Un objet JSON **par ligne**, une ligne par échantillon (plus, pour l'ECG, des lignes
+« parameters », voir plus bas). Chaque ligne est un JSON valide à
 elle seule : on peut donc lire le fichier pendant qu'il est encore en train d'être écrit
 (ce qui n'est pas possible avec un seul gros tableau JSON).
 
@@ -97,7 +104,7 @@ elle seule : on peut donc lire le fichier pendant qu'il est encore en train d'ê
 
 | `type` | `value` | Lectures du moniteur | Mises à jour à chaque | Marqueurs (`mark`) |
 |---|---|---|---|---|
-| `ecg` | ECG (mV) | `hr` (/min), `rr`, `pr`, `qrs`, `qt`, `qtc` (ms), `st` (mV), `rhythm`, `alarm` (voir ci-dessous) | pic R | P, Q, R, S, T (+ U, V, W si ajoutées) |
+| `ecg` | ECG (mV) | `hr` (/min), `rr_ms` (ms), `rr_cv`, `st` (mV), `qt`, `qtc` (ms), `rhythm`, `level`, `alarms` (voir ci-dessous) | pic R (chaque seconde s'il n'y a pas d'onde R, ex. fibrillation ventriculaire) | noms des ondes du preset : P, Q, R, S, T (+ ST, U… selon le preset ou les ondes ajoutées) ; aucun en fibrillation ventriculaire |
 | `capnography` | CO2 (mmHg) | `etco2` (mmHg), `rr` (/min) | point EtCO2 (fin d'expiration) | Phase II start, Phase III start, EtCO2, Baseline |
 | `pression_arterielle` | pression (mmHg) | `sys`, `dia`, `map`, `pp` (mmHg), `hr` (/min), `ppv` (%), `alarm` (voir ci-dessous) | pied de battement | Systolic peak, Dicrotic notch, Dicrotic wave, Diastolic (foot) |
 | `spo2` | pléthysmogramme (% du DC) | `spo2` (%), `pr` (/min), `pi`, `pvi` (%), `alarm` (voir ci-dessous) ; plus `sao2` (vraie, %), `red`, `ir` | pied d'onde | Foot, Systolic peak, Dicrotic notch, Diastolic peak |
@@ -110,28 +117,45 @@ Les lectures fonctionnent comme sur un vrai moniteur :
 - elles valent `null` seulement au tout début de l'export, avant la première mesure
   (ex. : `etco2`, `rr` pendant les premiers cycles respiratoires).
 
+### Lignes « parameters » de l'ECG
+
+Le fichier ECG contient tous les paramètres utilisés pour générer la courbe : une ligne
+`"record": "parameters"` est écrite au début de l'export, puis à chaque changement
+(curseur, preset, + Add wave / - Remove wave, Reset), juste avant le premier échantillon
+généré avec les nouveaux paramètres. Les lignes d'échantillons n'ont pas de champ `record`.
+
+```json
+{"type": "ecg", "time": "2026-12-04T09:30:29.228", "record": "parameters", "preset": "Healthy heart", "kind": "sinus", "sfecg": 256, "sfint": 512, "hrmean": 70.0, "hrstd": 1.0, "lfhfratio": 0.6, "rrjitter": 0.0, "fwave": 0.0, "anoise": 0.0, "waves": [{"name": "P", "ti": -70.0, "ai": 1.2, "bi": 0.25}, ...], "units": {"value": "mV", ...}}
+```
+
+| Champ | Contenu |
+|---|---|
+| `time` | instant à partir duquel ces paramètres s'appliquent |
+| `preset` | dernier preset choisi (les curseurs ont pu être modifiés depuis : les valeurs exactes sont dans les autres champs) |
+| `kind` | `sinus` (rythme organisé, ECGSYN) ou `vf` (fibrillation ventriculaire) |
+| `sfecg`, `sfint` | fréquence d'échantillonnage de la courbe / interne (Hz) |
+| `hrmean`, `hrstd`, `lfhfratio` | fréquence cardiaque moyenne (/min), son écart-type, rapport LF/HF |
+| `rrjitter`, `fwave`, `anoise` | irrégularité RR, amplitude des ondes de fibrillation (mV), bruit |
+| `waves` | ondes actives : `name`, position `ti` (degrés), amplitude `ai`, largeur `bi` |
+| `units` | unités des colonnes |
+
 ### Lectures ECG
 
 | Champ | Signification | Valeurs normales (adulte) |
 |---|---|---|
 | `hr` | fréquence cardiaque (/min) | 60–100 |
-| `rr` | intervalle entre deux pics R (ms) | 600–1000 |
-| `pr` | début de P → début du QRS (ms) : conduction auriculo-ventriculaire | 120–200 |
-| `qrs` | durée du QRS (ms) : conduction dans les ventricules | < 120 |
-| `qt` | début du QRS → fin de T (ms) | dépend de la FC |
+| `rr_ms` | intervalle moyen entre deux pics R (ms) | 600–1000 |
+| `rr_cv` | irrégularité des RR : écart-type / moyenne | < 0,10 |
+| `st` | niveau du segment ST (mV), 40 ms après l'onde S (80 ms après R s'il n'y a pas de S), par rapport au segment PR | entre −0,1 et +0,1 |
+| `qt` | début de Q → fin de T (ms), méthode de la tangente | dépend de la FC |
 | `qtc` | QT corrigé (formule de Bazett, QT / √RR) (ms) | < 450 (H), < 470 (F) |
-| `st` | décalage du segment ST par rapport au segment PR (mV), 60 ms après la fin du QRS (40 ms si FC > 100) | entre −0,1 et +0,1 |
-| `rhythm` | `Sinus rhythm`, `Sinus bradycardia` (< 60), `Sinus tachycardia` (> 100), `No P wave` | — |
-| `alarm` | `null` ou raisons séparées par `; ` : FC < 50, FC > 120, QTc > 500 ms, ST > ±0,2 mV | — |
+| `rhythm` | `SINUS RHYTHM`, `SINUS TACHYCARDIA` / `TACHYCARDIA` (> 100), `SINUS BRADYCARDIA` / `BRADYCARDIA` (< 60), `ATRIAL FIBRILLATION` (RR irréguliers sans onde P), `IRREGULAR RHYTHM`, `VENTRICULAR FIBRILLATION`, `ANALYSING...` (pas encore deux pics R) | — |
+| `level` | `ok`, `warning` ou `critical` | `ok` |
+| `alarms` | liste : `ST ELEVATION` (ST ≥ 0,20 mV, critique), `ST DEPRESSION` (ST ≤ −0,15 mV), `LONG QT` (QTc > 480 ms ; critique > 500), `NO ORGANIZED RHYTHM` (fibrillation ventriculaire) | `[]` |
 
-Mesures : début / fin du QRS par la pente, début de P et fin de T par la méthode de la
-tangente (méthode standard du QT), médiane sur les battements complets des 10 dernières
-secondes. Une mesure impossible (onde supprimée ou trop petite) vaut `null`.
-
-Ce sont les mesures **de la courbe simulée** : avec les réglages par défaut, le modèle ECGSYN
-donne un QRS un peu large à fréquence lente (≈ 120 ms à 60 /min) et un léger sus-décalage ST
-à fréquence rapide (≈ 0,15 mV), car la T commence juste après le QRS. Les limites d'alarme
-sont modifiables en haut de `ecg.py` (`HR_LOW`, `HR_HIGH`, `QTC_HIGH`, `ST_LIMIT`).
+Mesures : médiane sur les battements des 10 dernières secondes. Une mesure impossible (onde
+absente du preset, ex. pas d'onde P) vaut `null`. Ce sont les mesures **de la courbe simulée** ;
+les seuils sont dans la fonction `ecg_readings` de `ecg.py`.
 
 ### Lectures pression artérielle et SpO2
 
@@ -172,7 +196,8 @@ instant = datetime.fromisoformat(rows[0]["time"])     # texte -> date et heure P
 
 ## 4. Utilisation en Python (sans interface)
 
-Chaque fichier expose les mêmes fonctions (exemple avec la capnographie) :
+`capnography.py`, `pression_arterielle.py` et `spo2.py` exposent les mêmes fonctions
+(exemple avec la capnographie ; pour l'ECG, voir plus bas) :
 
 ```python
 from capnography import generate_capno, stream_chunk, DEFAULT_PARAMS
@@ -194,13 +219,33 @@ exporter.stop()
 | `stream_chunk(params, duration, k)` | Morceau de `duration` s pour l'export en flux (graine `seed + k`) |
 | `DEFAULT_PARAMS` | Valeurs par défaut de tous les paramètres |
 | `PARAM_SPECS` | Libellé, minimum et maximum de chaque paramètre réglable |
-| `PRESETS` | Situations cliniques prédéfinies (sauf ECG) |
+| `PRESETS` | Situations cliniques prédéfinies |
 
-`xxx` = `capno`, `abp`, `spo2` ou `ecg`. L'export en flux lui-même est dans `stream_export.py`.
+`xxx` = `capno`, `abp` ou `spo2`. L'export en flux lui-même est dans `stream_export.py`.
+
+L'ECG fonctionne par presets :
+
+```python
+import numpy as np
+from ecg import PRESETS, preset_params, ecg_from_preset, ecg_readings
+
+s, peaks = ecg_from_preset("Atrial fibrillation", duration=10)   # hrmean=..., etc. pour modifier
+t = np.arange(len(s)) / 256
+names = [w[0] for w in preset_params("Atrial fibrillation")["waves"]]
+print(ecg_readings(t, np.asarray(s), np.asarray(peaks).astype(int), 10, names))
+```
+
+| Fonction / constante (`ecg.py`) | Rôle |
+|---|---|
+| `PRESETS`, `preset_params(name)` | Presets cliniques ; paramètres complets d'un preset |
+| `ecg_from_preset(name, sfecg, duration, **overrides)` | Courbe ECG d'un preset → `(s, peaks)` |
+| `ecg_readings(t, s, peaks, window, names, kind)` | Lectures du moniteur (voir « Lectures ECG ») |
+| `ecg_stream_chunk(params, waves, duration)` | Morceau de courbe pour l'export en flux |
 
 **À savoir :**
 - Un paramètre inconnu ou hors bornes lève une `ValueError`.
-- Mêmes paramètres (y compris `seed`) → **même courbe**. Pour une nouvelle courbe aléatoire, changer `seed`.
+- Mêmes paramètres (y compris `seed`) → **même courbe**. Pour une nouvelle courbe aléatoire, changer `seed`
+  (sauf ECG : chaque appel donne une nouvelle courbe aléatoire).
 - ABP : `sys` doit être supérieure à `dia`.
 
 ---
@@ -211,4 +256,4 @@ exporter.stop()
   repart d'un nouveau battement / cycle : il peut y avoir un petit saut de valeur à cet instant.
 - SpO2 : la désaturation (`desat_t`) se répète dans chaque morceau de 20 s si elle tombe dedans.
 - La fenêtre ECG n'a pas les boutons Hide points / New beats.
-- La fenêtre matplotlib n'est pas utilisable dans Docker (pas d'écran) ; seules les fonctions Python le sont.
+- Les fenêtres et le moniteur ont besoin d'un écran.
