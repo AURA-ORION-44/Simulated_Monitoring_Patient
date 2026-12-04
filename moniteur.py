@@ -3,7 +3,7 @@
 
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.widgets import Slider, Button
+from matplotlib.widgets import Slider, Button, RadioButtons
 
 import patient
 import ecg
@@ -175,7 +175,8 @@ def interactive_monitor():
     # Buttons
     # ----------------------------------
 
-    reset_button = Button(fig.add_axes([0.70, 0.08, 0.08, 0.05]), "Reset")
+    reset_button = Button(fig.add_axes([0.70, 0.02, 0.08, 0.05]), "Reset")
+
 
     def reset(event):
         for slider in sliders.values():
@@ -188,13 +189,31 @@ def interactive_monitor():
 
     reset_button.on_clicked(reset)
 
-    new_button = Button(fig.add_axes([0.80, 0.08, 0.10, 0.05]), "New beats")
+    new_button = Button(fig.add_axes([0.80, 0.02, 0.10, 0.05]), "New beats")
 
     def new_beats(event):
         values["seed"] += 1
         redraw()
 
     new_button.on_clicked(new_beats)
+    radio_ax = fig.add_axes([0.80, 0.09, 0.18, 0.19], facecolor=BACKGROUND)
+    n = len(patient.SCENARIOS)
+    radio = RadioButtons(radio_ax, list(patient.SCENARIOS), activecolor="#4A90D9",
+                         label_props={"color": ["white"] * n, "fontsize": [12] * n},
+                         radio_props={"edgecolor": ["white"] * n, "s": [80] * n})
+
+    def choose_scenario(name):
+        window = values["time_to_draw"]          # keep the window chosen by the user
+        values.clear()
+        values.update(patient.get_scenario(name))
+        values["time_to_draw"] = window
+        for key, slider in sliders.items():
+            slider.eventson = False               # move the sliders without updating each time
+            slider.set_val(values[key])
+            slider.eventson = True
+        redraw()
+
+    radio.on_clicked(choose_scenario)
 
     redraw()
     plt.show()
