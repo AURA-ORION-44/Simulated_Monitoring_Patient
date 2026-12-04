@@ -12,13 +12,19 @@ import spo2
 import capnography
 
 
-# Colors of the curves (close to the colors used in each module, a bit brighter on black)
-ECG_COLOR = "#E03C3C"
-ABP_COLOR = "#FF7F6E"
-PLETH_COLOR = "#00E5FF"
-CO2_COLOR = "#FFD000"
-BACKGROUND = "black"
-GRID_COLOR = "#333333"
+# Colors of the curves (close to the colors used in each module, dark enough on white)
+ECG_COLOR = "#C62828"
+ABP_COLOR = "#D84315"
+PLETH_COLOR = "#0097A7"
+CO2_COLOR = "#B8860B"
+BACKGROUND = "white"        # white like the other windows of monitor.py
+TEXT_COLOR = "black"
+GRID_COLOR = "#CCCCCC"
+
+# The value boxes on the right stay black, like the screen of a real monitor,
+# so their texts use brighter colors
+PANEL_BACKGROUND = "black"
+PANEL_COLORS = ["#FF5252", "#FF8A65", "#00E5FF", "#FFD000"]      # ECG, ABP, SpO2, CO2
 
 # Color of each category title in the scenario list (the color of the curve it changes the most)
 CATEGORY_COLORS = {
@@ -26,7 +32,7 @@ CATEGORY_COLORS = {
     "Arterial pressure": ABP_COLOR,
     "Oxygenation (SpO2)": PLETH_COLOR,
     "Breathing (capnography)": CO2_COLOR,
-    "Measurement artifacts": "#AAAAAA",
+    "Measurement artifacts": "#666666",
 }
 
 # Sliders: patient key -> (label, min, max). The bounds are accepted by the four modules.
@@ -68,13 +74,14 @@ def flatten(data, key, level):
         data["readings"][name] = None
 
 
-# Rhythm and alarm read on the ECG, like a monitor ("Sinus rhythm", "ST elevation"...)
+# Rhythm and alarms read on the ECG, like a monitor ("SINUS RHYTHM", "ST ELEVATION"...)
+# The measures are the ones of the ECG window (ecg.ecg_readings).
 def ecg_analysis(ecg_data):
-    if ecg_data["params"]["vf"] > 0:
-        return {"rhythm": "Ventricular fib.", "alarm": "No pulse"}
-    measures = ecg.ecg_measurements(ecg_data["t"], ecg_data["ecg"], ecg_data["peaks"],
-                                    ecg_data["peak_labels"])
-    return {"rhythm": measures.get("rhythm") or "--", "alarm": measures.get("alarm")}
+    t = np.asarray(ecg_data["t"])
+    kind = "vf" if ecg_data["params"]["vf"] > 0 else "sinus"
+    measures = ecg.ecg_readings(t, np.asarray(ecg_data["ecg"]), np.asarray(ecg_data["peaks"]),
+                                t[-1], ecg_data["peak_labels"], kind)
+    return {"rhythm": measures["rhythm"], "alarm": ", ".join(measures["alarms"]) or None}
 
 
 # Formats a number for the values panel ("--" when the value can not be measured)
@@ -99,7 +106,9 @@ def panel_texts(data):
     ]
 
 
-def interactive_monitor():
+# fig : matplotlib figure where the monitor is drawn (used by monitor.py);
+#       None = opens its own window (plt.show()).
+def interactive_monitor(fig=None):
 
     values = dict(patient.PATIENT)      # copy: PATIENT itself is never modified
     state = {"dirty": False}            # True when a slider moved but the curves are not updated yet
@@ -108,9 +117,12 @@ def interactive_monitor():
     # Figure: four curves on the left, values on the right, sliders at the bottom
     # ----------------------------------
 
-    fig = plt.figure(figsize=(15, 9), facecolor=BACKGROUND)
+    standalone = fig is None
+    if standalone:
+        fig = plt.figure(figsize=(15, 9))
+    fig.set_facecolor(BACKGROUND)
     fig.suptitle("Patient monitor: ECG, arterial pressure, SpO2, capnography",
-                 fontsize=16, fontweight="bold", color="white")
+                 fontsize=16, fontweight="bold", color=TEXT_COLOR)
 
     names = ["ecg", "abp", "spo2", "capno"]
     colors = [ECG_COLOR, ABP_COLOR, PLETH_COLOR, CO2_COLOR]
@@ -121,12 +133,12 @@ def interactive_monitor():
         ax = fig.add_axes([0.07, 0.75 - i * 0.165, 0.68, 0.15],
                           sharex=axes[0] if axes else None, facecolor=BACKGROUND)
         ax.set_ylabel(ylabels[i], color=colors[i])
-        ax.tick_params(colors="#AAAAAA", labelbottom=(i == 3))
+        ax.tick_params(colors="#444444", labelbottom=(i == 3))
         ax.grid(color=GRID_COLOR, linewidth=0.5)
         for spine in ax.spines.values():
             spine.set_color(GRID_COLOR)
         axes.append(ax)
-    axes[3].set_xlabel("Time (seconds)", color="#AAAAAA")
+    axes[3].set_xlabel("Time (seconds)", color="#444444")
 
     lines = [axes[i].plot([], [], color=colors[i], linewidth=1.4)[0] for i in range(4)]
     r_lines = []    # thin vertical lines at each R wave, on all curves
@@ -134,8 +146,8 @@ def interactive_monitor():
     panel = []
     for i in range(4):
         panel.append(fig.text(0.78, 0.80 - i * 0.165, "", fontsize=15, family="monospace",
-                              fontweight="bold", color=colors[i],
-                              bbox=dict(facecolor=BACKGROUND, edgecolor="#555555",
+                              fontweight="bold", color=PANEL_COLORS[i],
+                              bbox=dict(facecolor=PANEL_BACKGROUND, edgecolor="#555555",
                                         boxstyle="round,pad=0.5")))
 
     # ----------------------------------
@@ -183,10 +195,10 @@ def interactive_monitor():
 
     sliders = {}
     for row, (key, (label, vmin, vmax)) in enumerate(SLIDERS.items()):
-        slider_ax = fig.add_axes([0.17, 0.17 - row * 0.04, 0.45, 0.025], facecolor="#222222")
+        slider_ax = fig.add_axes([0.17, 0.17 - row * 0.04, 0.45, 0.025], facecolor="#DDDDDD")
         slider = Slider(slider_ax, label, vmin, vmax, valinit=values[key], color="#4A90D9")
-        slider.label.set_color("white")
-        slider.valtext.set_color("white")
+        slider.label.set_color(TEXT_COLOR)
+        slider.valtext.set_color(TEXT_COLOR)
         sliders[key] = slider
 
     def on_slider_changed(value):
@@ -238,12 +250,12 @@ def interactive_monitor():
 
     normal = list(patient.SCENARIOS)[0]     # "Normal", the first scenario
 
-    scenario_text = fig.text(0.80, 0.16, f"Scenario: {normal}", fontsize=10, color="white")
+    scenario_text = fig.text(0.80, 0.16, f"Scenario: {normal}", fontsize=10, color=TEXT_COLOR)
     scenario_button = Button(fig.add_axes([0.80, 0.09, 0.18, 0.05]), "Scenarios")
 
     # The list is drawn over the values panel (zorder 10) and hidden until the button is clicked.
     # Each category has a colored title and its own CheckButtons (one box per scenario).
-    list_ax = fig.add_axes([0.78, 0.20, 0.21, 0.75], facecolor="#1A1A1A")
+    list_ax = fig.add_axes([0.78, 0.20, 0.21, 0.75], facecolor="#F2F2F2")
     list_ax.set_xticks([])
     list_ax.set_yticks([])
     list_ax.set_zorder(10)
@@ -255,7 +267,7 @@ def interactive_monitor():
     for category, names in patient.CATEGORIES.items():
         n = len(names)
         list_ax.text(0.79, top, category, transform=fig.transFigure, va="center",
-                     fontsize=10, fontweight="bold", color=CATEGORY_COLORS.get(category, "white"))
+                     fontsize=10, fontweight="bold", color=CATEGORY_COLORS.get(category, TEXT_COLOR))
         # CheckButtons spreads its boxes evenly: with n + 1 rows, the first box is one row under the title
         group_ax = fig.add_axes([0.79, top - (n + 1) * row, 0.19, (n + 1) * row])
         group_ax.set_zorder(11)
@@ -263,8 +275,8 @@ def interactive_monitor():
         for spine in group_ax.spines.values():
             spine.set_visible(False)
         group = CheckButtons(group_ax, names, actives=[name == normal for name in names],
-                             label_props={"color": ["white"] * n, "fontsize": [10] * n},
-                             frame_props={"edgecolor": ["white"] * n},
+                             label_props={"color": [TEXT_COLOR] * n, "fontsize": [10] * n},
+                             frame_props={"edgecolor": [TEXT_COLOR] * n},
                              check_props={"facecolor": ["#4A90D9"] * n})
         groups.append((group, names))
         top -= (n + 1) * row
@@ -309,7 +321,10 @@ def interactive_monitor():
         group.on_clicked(choose_scenario)
 
     redraw()
-    plt.show()
+    if standalone:
+        plt.show()
+    else:
+        fig.widgets_refs = dict(locals())   # keeps the sliders and buttons alive (see monitor.py)
 
     # returned so that a test script can move the sliders (the window is closed here)
     return fig, sliders, reset, new_beats

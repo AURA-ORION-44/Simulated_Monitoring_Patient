@@ -569,7 +569,12 @@ def stream_chunk(params, duration, k):
 # Interface interactive matplotlib
 # ======================================================================
 
-def interactive_spo2():
+def interactive_spo2(fig=None):
+    '''
+    Interface interactive complète.
+    fig : figure matplotlib où dessiner l'interface (utilisé par monitor.py) ;
+          None = ouvre sa propre fenêtre (plt.show()).
+    '''
 
     from matplotlib.widgets import Slider, Button, RadioButtons
 
@@ -595,7 +600,9 @@ def interactive_spo2():
     # Figure : pléthysmogramme en haut, tendance SpO2 en dessous
     # ----------------------------------
 
-    fig = plt.figure(figsize=(15, 9))
+    standalone = fig is None
+    if standalone:
+        fig = plt.figure(figsize=(15, 9))
     fig.suptitle("Interactive Pulse Oximetry (SpO2) Simulator",
                  fontsize=18, fontweight="bold")
     ax = fig.add_axes([0.07, 0.71, 0.70, 0.20])
@@ -761,7 +768,10 @@ def interactive_spo2():
     points_button.on_clicked(toggle_points)
 
     redraw()
-    plt.show()
+    if standalone:
+        plt.show()
+    else:
+        fig.widgets_refs = dict(locals())   # garde les curseurs et boutons en vie (voir monitor.py)
 
 
 if __name__ == "__main__":
