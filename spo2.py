@@ -14,7 +14,7 @@ Implémentation de spo2syn —— oxymètre de pouls synthétique
 
 function [pleth, imarks, red, ir, spo2, sao2] = spo2syn(sfppg, N, anoise, hrmean, hrstd,
                                    lfhfratio, sao2, pi, reflect, pvi, fresp, cohb,
-                                   motion, desat, desat_t, desat_dur, seed)
+                                   motion, desat, desat_t, desat_dur, seed, T)
 
 Principe de l'oxymètre de pouls :
   Le capteur envoie deux lumières à travers le doigt : rouge (660 nm) et infrarouge (940 nm).
@@ -61,6 +61,8 @@ desat:    profondeur d'une désaturation transitoire (points de %), 0 = aucune
 desat_t:  instant du creux de la désaturation (s)
 desat_dur:durée de la désaturation (s)
 seed:     graine aléatoire ; une fois fixée, la courbe ne saute pas quand on bouge les curseurs
+T:        durées des battements (s) imposées, par ex. le rythme partagé avec l'ECG et la pression ;
+          None = tirées ici par beat_durations (et N = len(T) sinon)
 
 Forme d'un battement (somme de deux gaussiennes, comme les ondes PQRST de ecgsyn) :
 
@@ -117,14 +119,19 @@ def spo2syn(sfppg=125,
             desat=0,
             desat_t=40,
             desat_dur=40,
-            seed=None):
+            seed=None,
+            T=None):
 
     if seed is not None:
         np.random.seed(seed)    # rrprocess et le bruit utilisent np.random
     N = int(N)
 
     # ---------- 1. Durée de chaque battement ----------
-    T = beat_durations(N, hrmean, hrstd, lfhfratio)
+    if T is None:
+        T = beat_durations(N, hrmean, hrstd, lfhfratio)
+    else:
+        T = np.asarray(T, dtype=float)      # rythme partagé, fourni par l'appelant
+        N = len(T)
     starts = np.concatenate(([0.0], np.cumsum(T)[:-1]))
 
     n = int(np.floor(np.sum(T) * sfppg))
@@ -415,12 +422,13 @@ def check_params(params=None):
     return p
 
 
-def generate_spo2(params=None, duration=None):
+def generate_spo2(params=None, duration=None, T=None):
     '''
     Fonction principale : paramètres -> données d'oxymétrie de pouls.
 
     params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
     duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
+    T : durées des battements (s) partagées avec les autres courbes ; None = tirées ici.
     Renvoie un dictionnaire directement sérialisable en JSON :
         signal      : "spo2"
         params      : paramètres complets utilisés
@@ -456,6 +464,7 @@ def generate_spo2(params=None, duration=None):
         desat_t=prm["desat_t"],
         desat_dur=prm["desat_dur"],
         seed=prm["seed"],
+        T=T,
     )
     t = np.arange(len(pleth)) / prm["sfppg"]
 

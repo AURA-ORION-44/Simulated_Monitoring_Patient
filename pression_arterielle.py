@@ -14,7 +14,7 @@ Implémentation de abpsyn —— courbe de pression artérielle invasive synthé
 
 function [p, imarks] = abpsyn(sfabp, N, anoise, hrmean, hrstd, lfhfratio, sfint,
                               sys, dia, lvet, peakfrac, notch, tau, zc, regurg,
-                              ppv, fresp, damping, fn, seed)
+                              ppv, fresp, damping, fn, seed, T)
 
 Sorties :
 p:        pression artérielle (mmHg), un élément par échantillon
@@ -50,6 +50,8 @@ damping:  coefficient d'amortissement du capteur (ζ), optimal ~0,6~0,7 ;
           < 0,4 = ligne sous-amortie (systole surestimée), > 1 = ligne sur-amortie
 fn:       fréquence propre du système cathéter + capteur (Hz)
 seed:     graine aléatoire ; une fois fixée, la courbe ne saute pas quand on bouge les curseurs
+T:        durées des battements (s) imposées, par ex. le rythme partagé avec l'ECG et le SpO2 ;
+          None = tirées ici par beat_durations (et N = len(T) sinon)
 
 Principe du modèle (modèle de Windkessel à 3 éléments) :
 
@@ -123,7 +125,8 @@ def abpsyn(sfabp=250,
            fresp=0.2,
            damping=0.65,
            fn=20,
-           seed=None):
+           seed=None,
+           T=None):
 
     # vérifier que sfint est un multiple entier de sfabp (comme dans ecgsyn)
     q = int(round(sfint / sfabp))
@@ -137,7 +140,11 @@ def abpsyn(sfabp=250,
     dia = min(dia, sys - 5)     # la diastolique doit rester sous la systolique
 
     # ---------- 1. Durée de chaque battement ----------
-    T = beat_durations(N, hrmean, hrstd, lfhfratio)
+    if T is None:
+        T = beat_durations(N, hrmean, hrstd, lfhfratio)
+    else:
+        T = np.asarray(T, dtype=float)      # rythme partagé, fourni par l'appelant
+        N = len(T)
     starts = np.concatenate(([0.0], np.cumsum(T)[:-1]))
     Ts = np.minimum(lvet * np.sqrt(T), 0.6 * T)       # durée de la systole
 
@@ -395,12 +402,13 @@ def check_params(params=None):
     return p
 
 
-def generate_abp(params=None, duration=None):
+def generate_abp(params=None, duration=None, T=None):
     '''
     Fonction principale : paramètres -> données de pression artérielle.
 
     params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
     duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
+    T : durées des battements (s) partagées avec les autres courbes ; None = tirées ici.
     Renvoie un dictionnaire directement sérialisable en JSON :
         signal      : "abp"
         params      : paramètres complets utilisés
@@ -429,6 +437,7 @@ def generate_abp(params=None, duration=None):
         fn=prm["fn"],
         fresp=prm["rr_resp"] / 60,
         seed=prm["seed"],
+        T=T,
     )
     t = np.arange(len(p)) / prm["sfabp"]
 
