@@ -17,7 +17,8 @@ def ecgsyn(sfecg=256,
            sfint=512,
            ti=[-70, -15, 0, 15, 100],
            ai=[1.2, -5, 30, -7.5, 0.75], # PQRST
-           bi=[0.25, 0.1, 0.1, 0.1, 0.4] # PQRST
+           bi=[0.25, 0.1, 0.1, 0.1, 0.4], # PQRST
+           T=None
            ):
 
     # rr: rr process
@@ -26,6 +27,7 @@ def ecgsyn(sfecg=256,
     # ti = angles of extrema[radians]
     # ai = z - position of extrema
     # bi = Gaussian width of peaks
+    # T = beat durations (s) shared with the other curves; None = random rr process
     
     # adjust extrema parameters for mean heart rate
     hrfact = math.sqrt(hrmean / 60)
@@ -62,35 +64,40 @@ def ecgsyn(sfecg=256,
     flostd = 0.01
     fhistd = 0.01
 
-    # calculate time scales for rr and total output
-    sampfreqrr = 1
-    trr = 1 / sampfreqrr
-    tstep = 1 / sfecg
-    rrmean = (60 / hrmean)
-    Nrr = 2 ** (math.ceil(np.log2(N * rrmean / trr)))
-
-    # compute rr process
-    rr0 = rrprocess(flo, fhi, flostd, fhistd, lfhfratio, hrmean, hrstd, sampfreqrr, Nrr)
-
-    # upsample rr time series from 1 Hz to sfint Hz
-    idx = np.arange(0.0, len(rr0), 1.0)
-    idx_interp = np.arange(0.0, len(rr0), 1/sfint)
-    rr = np.interp(idx_interp, idx, rr0)
-
-    # make the rr n time series
     dt = 1 / sfint
-    rrn = np.zeros(len(rr))
-    tecg = 0
+    if T is None:
+        # calculate time scales for rr and total output
+        sampfreqrr = 1
+        trr = 1 / sampfreqrr
+        tstep = 1 / sfecg
+        rrmean = (60 / hrmean)
+        Nrr = 2 ** (math.ceil(np.log2(N * rrmean / trr)))
 
-    i = 0
-    while i < len(rr):
-        tecg += rr[i]
-        ip = int(np.round(tecg / dt))-1
-        for ii in np.arange(i, ip):
-            if ii >= len(rr):
-                break
-            rrn[ii] = rr[i]
-        i = ip
+        # compute rr process
+        rr0 = rrprocess(flo, fhi, flostd, fhistd, lfhfratio, hrmean, hrstd, sampfreqrr, Nrr)
+
+        # upsample rr time series from 1 Hz to sfint Hz
+        idx = np.arange(0.0, len(rr0), 1.0)
+        idx_interp = np.arange(0.0, len(rr0), 1/sfint)
+        rr = np.interp(idx_interp, idx, rr0)
+
+        # make the rr n time series
+        rrn = np.zeros(len(rr))
+        tecg = 0
+
+        i = 0
+        while i < len(rr):
+            tecg += rr[i]
+            ip = int(np.round(tecg / dt))-1
+            for ii in np.arange(i, ip):
+                if ii >= len(rr):
+                    break
+                rrn[ii] = rr[i]
+            i = ip
+    else:
+        # shared rhythm: no random rr process, the beats last exactly T[k]
+        rrn = rr_from_durations(T, sfint)
+        rr = rrn
     Nt = len(rr)-1
 
     x0 = [1, 0, 0.04]
@@ -131,6 +138,13 @@ def ecgsyn(sfecg=256,
     s = z + anoise * eta
 
     return (s, ipeaks)
+
+def rr_from_durations(T, sfint):
+    # One value per internal sample: the duration of the beat in progress.
+    # Beat k covers the samples from round(start_k * sfint) to round(end_k * sfint).
+    T = np.asarray(T, dtype=float)
+    bounds = np.round(np.concatenate(([0.0], np.cumsum(T))) * sfint).astype(int)
+    return np.repeat(T, np.diff(bounds))
 
 def rrprocess(flo, fhi, flostd, fhistd, lfhfratio, hrmean, hrstd, sfrr, n):
     w1 = 2*np.pi*flo
@@ -345,12 +359,13 @@ def check_params(params=None):
     return p
 
 
-def generate_ecg(params=None, duration=None):
+def generate_ecg(params=None, duration=None, T=None):
     '''
     Fonction principale : paramètres -> données de l'ECG.
 
     params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
     duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
+    T : durées des battements (s) partagées avec les autres courbes ; None = tirées ici.
     Renvoie un dictionnaire directement sérialisable en JSON :
         signal      : "ecg"
         params      : paramètres complets utilisés
@@ -373,6 +388,7 @@ def generate_ecg(params=None, duration=None):
         lfhfratio=p["lfhfratio"],
         sfint=p["sfint"],
         ai=[p[f"wave_{w}"] for w in PEAK_LABELS],
+        T=T,
     )
     s = np.asarray(s)
     peaks = np.asarray(peaks).astype(int)
