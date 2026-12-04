@@ -25,6 +25,40 @@ SCENARIOS = {
     "Hypertension": {"hrmean": 80, "sys": 170, "dia": 100, "tau": 1.8, "notch": 0.5},
     "Bronchospasm": {"hrmean": 110, "rr_resp": 18, "sao2": 92, "etco2": 45, "risetime": 1.0,
                      "slope": 6.0, "ieratio": 3.0},
+    "Aortic stenosis": {"hrmean": 70, "sys": 105, "dia": 80, "peakfrac": 0.6, "notch": 0.15},
+    "Aortic regurgitation": {"hrmean": 80, "sys": 160, "dia": 45, "peakfrac": 0.25, "notch": 0.1,
+                             "tau": 1.2, "regurg": 0.6},
+    "Low perfusion": {"hrmean": 95, "sao2": 96, "pi": 0.3, "reflect": 0.2, "anoise": 0.03},
+    "CO poisoning": {"hrmean": 100, "rr_resp": 20, "sao2": 75, "cohb": 22},
+    #the monitor window is 10 s at most, so the desaturation happens at the end of the window
+    "Desaturation": {"hrmean": 95, "rr_resp": 6, "etco2": 50, "desat": 20, "desat_t": 9, "desat_dur": 10},
+    "Hyperventilation": {"hrmean": 90, "rr_resp": 28, "etco2": 25, "ieratio": 1.5},
+    "Hypoventilation": {"hrmean": 65, "rr_resp": 7, "etco2": 60, "slope": 0.5},
+    "Rebreathing": {"etco2": 45, "fico2": 8},
+    #measurement problems, not diseases: the patient is normal but a sensor is disturbed
+    "Motion artifact": {"motion": 1.5},
+    "Underdamped line": {"damping": 0.12, "fn": 8},
+    "Overdamped line": {"damping": 1.5, "fn": 8},
+    #heart: wave_P ... wave_T are the amplitudes of the ECG waves (normal: P 1.2, T 0.75)
+    "Sinus bradycardia": {"hrmean": 45},
+    "Sinus tachycardia": {"hrmean": 140, "rr_resp": 18},
+    #approximation: no P wave and a very irregular rhythm (the same irregular beats on all curves)
+    "Atrial fibrillation": {"hrmean": 110, "hrstd": 10, "wave_P": 0},
+    "Hyperkalemia": {"hrmean": 70, "wave_P": 0.3, "wave_T": 1.8},
+    "Myocardial ischemia": {"hrmean": 90, "wave_T": -1.5},
+}
+
+
+#Scenarios grouped by the curve they change the most (used by the scenario list of moniteur.py).
+#Every scenario of SCENARIOS must be in one category.
+CATEGORIES = {
+    "Base patient": ["Normal"],
+    "Heart (ECG)": ["Sinus bradycardia", "Sinus tachycardia", "Atrial fibrillation",
+                    "Hyperkalemia", "Myocardial ischemia"],
+    "Arterial pressure": ["Hypovolemic shock", "Hypertension", "Aortic stenosis", "Aortic regurgitation"],
+    "Oxygenation (SpO2)": ["Hypoxemia", "Low perfusion", "CO poisoning", "Desaturation"],
+    "Breathing (capnography)": ["Bronchospasm", "Hyperventilation", "Hypoventilation", "Rebreathing"],
+    "Measurement artifacts": ["Motion artifact", "Underdamped line", "Overdamped line"],
 }
 
 def get_scenario(sickness):

@@ -3,7 +3,7 @@
 
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.widgets import Slider, Button, RadioButtons
+from matplotlib.widgets import Slider, Button, CheckButtons
 
 import patient
 import ecg
@@ -19,6 +19,15 @@ PLETH_COLOR = "#00E5FF"
 CO2_COLOR = "#FFD000"
 BACKGROUND = "black"
 GRID_COLOR = "#333333"
+
+# Color of each category title in the scenario list (the color of the curve it changes the most)
+CATEGORY_COLORS = {
+    "Heart (ECG)": ECG_COLOR,
+    "Arterial pressure": ABP_COLOR,
+    "Oxygenation (SpO2)": PLETH_COLOR,
+    "Breathing (capnography)": CO2_COLOR,
+    "Measurement artifacts": "#AAAAAA",
+}
 
 # Sliders: patient key -> (label, min, max). The bounds are accepted by the four modules.
 SLIDERS = {
@@ -177,7 +186,6 @@ def interactive_monitor():
 
     reset_button = Button(fig.add_axes([0.70, 0.02, 0.08, 0.05]), "Reset")
 
-
     def reset(event):
         for slider in sliders.values():
             slider.eventson = False     # no update for each slider, only one at the end
@@ -185,6 +193,7 @@ def interactive_monitor():
             slider.eventson = True
         values.clear()
         values.update(patient.PATIENT)
+        check_only(normal)              # the scenario list goes back to "Normal"
         redraw()
 
     reset_button.on_clicked(reset)
@@ -196,13 +205,71 @@ def interactive_monitor():
         redraw()
 
     new_button.on_clicked(new_beats)
-    radio_ax = fig.add_axes([0.80, 0.09, 0.18, 0.19], facecolor=BACKGROUND)
-    n = len(patient.SCENARIOS)
-    radio = RadioButtons(radio_ax, list(patient.SCENARIOS), activecolor="#4A90D9",
-                         label_props={"color": ["white"] * n, "fontsize": [12] * n},
-                         radio_props={"edgecolor": ["white"] * n, "s": [80] * n})
+
+    # ----------------------------------
+    # Clinical scenarios: the "Scenarios" button opens a list sorted by category,
+    # where only one box can be checked
+    # ----------------------------------
+
+    normal = list(patient.SCENARIOS)[0]     # "Normal", the first scenario
+
+    scenario_text = fig.text(0.80, 0.16, f"Scenario: {normal}", fontsize=11, color="white")
+    scenario_button = Button(fig.add_axes([0.80, 0.09, 0.18, 0.05]), "Scenarios")
+
+    # The list is drawn over the values panel (zorder 10) and hidden until the button is clicked.
+    # Each category has a colored title and its own CheckButtons (one box per scenario).
+    list_ax = fig.add_axes([0.78, 0.20, 0.21, 0.75], facecolor="#1A1A1A")
+    list_ax.set_xticks([])
+    list_ax.set_yticks([])
+    list_ax.set_zorder(10)
+
+    n_rows = sum(len(names) + 1 for names in patient.CATEGORIES.values()) + 1
+    row = 0.75 / n_rows                 # height of one line of the list (figure coordinates)
+    top = 0.95 - row                    # height of the next category title
+    groups = []                         # (CheckButtons, scenario names) of each category
+    for category, names in patient.CATEGORIES.items():
+        n = len(names)
+        list_ax.text(0.79, top, category, transform=fig.transFigure, va="center",
+                     fontsize=10, fontweight="bold", color=CATEGORY_COLORS.get(category, "white"))
+        # CheckButtons spreads its boxes evenly: with n + 1 rows, the first box is one row under the title
+        group_ax = fig.add_axes([0.79, top - (n + 1) * row, 0.19, (n + 1) * row])
+        group_ax.set_zorder(11)
+        group_ax.patch.set_visible(False)
+        for spine in group_ax.spines.values():
+            spine.set_visible(False)
+        group = CheckButtons(group_ax, names, actives=[name == normal for name in names],
+                             label_props={"color": ["white"] * n, "fontsize": [10] * n},
+                             frame_props={"edgecolor": ["white"] * n},
+                             check_props={"facecolor": ["#4A90D9"] * n})
+        groups.append((group, names))
+        top -= (n + 1) * row
+
+    def show_list(visible):
+        list_ax.set_visible(visible)
+        for group, names in groups:
+            group.ax.set_visible(visible)
+            group.active = visible      # a hidden list must not react to clicks
+        fig.canvas.draw_idle()
+
+    scenario_button.on_clicked(lambda event: show_list(not list_ax.get_visible()))
+    show_list(False)
+
+    # Checks the box of `name` and unchecks all the others, in every category
+    def check_only(name):
+        for group, names in groups:
+            group.eventson = False      # changing the boxes here must not call choose_scenario
+            for i, label in enumerate(names):
+                group.set_active(i, label == name)
+            group.eventson = True
+        scenario_text.set_text(f"Scenario: {name}")
 
     def choose_scenario(name):
+        # clicking the box that is already checked unchecks it: back to "Normal"
+        for group, names in groups:
+            if name in names and not group.get_status()[names.index(name)]:
+                name = normal
+        check_only(name)
+        show_list(False)
         window = values["time_to_draw"]          # keep the window chosen by the user
         values.clear()
         values.update(patient.get_scenario(name))
@@ -213,7 +280,8 @@ def interactive_monitor():
             slider.eventson = True
         redraw()
 
-    radio.on_clicked(choose_scenario)
+    for group, names in groups:
+        group.on_clicked(choose_scenario)
 
     redraw()
     plt.show()
