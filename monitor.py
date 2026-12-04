@@ -26,11 +26,12 @@ from spo2 import interactive_spo2
 
 # texte du bouton -> fonction qui dessine l'interface dans une figure
 INTERFACES = {
+    "Scope": interactive_monitor,
     "ECG": interactive_ecg,
     "SpO2": interactive_spo2,
     "Arterial blood pressure": interactive_abp,
     "CO2": interactive_capno,
-    "All curves (same patient)": interactive_monitor,
+    
 }
 
 
