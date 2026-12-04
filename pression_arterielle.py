@@ -1,13 +1,11 @@
-import json
 import math
-import os
-from datetime import datetime
 
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy import signal
 
 from ecg import rrprocess   # même processus RR que l'ECG (variabilité de la fréquence cardiaque)
+from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
 
 r'''
 Implémentation de abpsyn —— courbe de pression artérielle invasive synthétique
@@ -397,11 +395,12 @@ def check_params(params=None):
     return p
 
 
-def generate_abp(params=None):
+def generate_abp(params=None, duration=None):
     '''
     Fonction principale : paramètres -> données de pression artérielle.
 
     params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
+    duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
     Renvoie un dictionnaire directement sérialisable en JSON :
         signal      : "abp"
         params      : paramètres complets utilisés
@@ -412,9 +411,10 @@ def generate_abp(params=None):
         mark_labels : nom des marqueurs 0..3
     '''
     prm = check_params(params)
+    span = prm["time_to_draw"] if duration is None else duration
     p, marks = abpsyn(
         sfabp=prm["sfabp"],
-        N=calc_N(prm["hrmean"], prm["time_to_draw"]),
+        N=calc_N(prm["hrmean"], span),
         anoise=prm["anoise"],
         hrmean=prm["hrmean"],
         hrstd=prm["hrstd"],
@@ -433,7 +433,7 @@ def generate_abp(params=None):
     t = np.arange(len(p)) / prm["sfabp"]
 
     # On ne garde que la fenêtre demandée
-    keep = t <= prm["time_to_draw"]
+    keep = t <= span
     t, p, marks = t[keep], p[keep], marks[keep]
 
     return {
@@ -447,36 +447,57 @@ def generate_abp(params=None):
     }
 
 
-def export_abp(data, fmt="csv"):
-    '''
-    Convertit les données renvoyées par generate_abp() en texte exportable.
-    fmt = "csv"  : une ligne par échantillon (time_s, pressure_mmHg, mark)
-    fmt = "json" : paramètres + mesures + échantillons
-    '''
-    if fmt == "csv":
-        lines = ["time_s,pressure_mmHg,mark"]
-        for t, p, mk in zip(data["t"], data["p"], data["marks"]):
-            label = data["mark_labels"][mk] if mk >= 0 else ""
-            lines.append(f"{t},{p},{label}")
-        return "\n".join(lines) + "\n"
-    if fmt == "json":
-        content = dict(data)
-        content["exported_at"] = datetime.now().isoformat(timespec="seconds")
-        return json.dumps(content, indent=2, ensure_ascii=False)
-    raise ValueError(f"Format inconnu : {fmt} (csv ou json)")
+# Limites d'alarme (valeurs par défaut usuelles d'un moniteur, adulte)
+SYS_LOW, SYS_HIGH = 90, 160      # mmHg
+MAP_LOW = 65                     # mmHg (objectif minimal de perfusion des organes)
+HR_LOW, HR_HIGH = 50, 120        # /min
 
 
-def save_abp(data, folder="exports", formats=("csv", "json")):
-    '''Enregistre les données dans des fichiers horodatés ; renvoie les chemins créés'''
-    os.makedirs(folder, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    paths = []
-    for fmt in formats:
-        path = os.path.join(folder, f"abp_{stamp}.{fmt}")
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(export_abp(data, fmt))
-        paths.append(path)
-    return paths
+def abp_alarm(r):
+    '''Raisons d'alarme séparées par "; ", None si pas d'alarme'''
+    alarms = []
+    if r.get("sys") is not None and r["sys"] < SYS_LOW:
+        alarms.append(f"SYS low (<{SYS_LOW})")
+    if r.get("sys") is not None and r["sys"] > SYS_HIGH:
+        alarms.append(f"SYS high (>{SYS_HIGH})")
+    if r.get("map") is not None and r["map"] < MAP_LOW:
+        alarms.append(f"MAP low (<{MAP_LOW})")
+    if r.get("hr") is not None and r["hr"] < HR_LOW:
+        alarms.append(f"HR low (<{HR_LOW})")
+    if r.get("hr") is not None and r["hr"] > HR_HIGH:
+        alarms.append(f"HR high (>{HR_HIGH})")
+    return "; ".join(alarms) or None
+
+
+def stream_readings(t, p, marks):
+    '''Lectures exportées : celles du moniteur + pression pulsée + alarme'''
+    r = measured_only(monitor_readings(t, p, marks))
+    if "sys" not in r:
+        return {}                                 # pas encore assez de battements
+    r["pp"] = r["sys"] - r["dia"]
+    r["alarm"] = abp_alarm(r)
+    return r
+
+
+def stream_chunk(params, duration, k):
+    '''
+    Morceau de courbe pour l'export en flux (voir stream_export.py) :
+    `duration` secondes générées avec la graine seed + k.
+    Colonnes : value = pression (mmHg) ; lectures du moniteur, mises à jour à chaque
+    pied de battement, mesurées sur les 10 dernières secondes :
+        sys, dia, map (mmHg), pp = pression pulsée sys - dia (mmHg), hr (/min),
+        ppv = variation respiratoire de la pression pulsée (%), alarm (texte ou None)
+    '''
+    p = dict(params)
+    p["seed"] = int(p.get("seed", 0)) + k
+    data = generate_abp(p, duration=duration)
+    t, pr, marks = np.asarray(data["t"]), np.asarray(data["p"]), np.asarray(data["marks"])
+    readings = causal_readings(
+        t, np.where(marks == 0)[0],
+        lambda a, b: stream_readings(t[a:b], pr[a:b], marks[a:b]),
+        window=10, decimals={"sys": 1, "dia": 1, "map": 1, "pp": 1, "hr": 1, "ppv": 1,
+                             "alarm": None})
+    return make_chunk(t, {"value": data["p"], **readings}, marks, data["mark_labels"])
 
 
 # ======================================================================
@@ -493,7 +514,7 @@ def interactive_abp():
 
     params = dict(DEFAULT_PARAMS)
     state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
-             "data": None}    # dernières données générées (pour l'export)
+             "data": None}    # dernières données générées (pour l'affichage moniteur)
 
     def generate():
         data = generate_abp(params)
@@ -561,6 +582,7 @@ def interactive_abp():
     # ----------------------------------
 
     def redraw():
+        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
         try:
             t, p, marks = generate()
             line.set_data(t, p)
@@ -629,20 +651,9 @@ def interactive_abp():
 
     new_button.on_clicked(new_beats)
 
-    export_button = Button(fig.add_axes([0.69, 0.04, 0.11, 0.05]), "Export data")
-    export_msg = fig.text(0.08, 0.055, "", fontsize=9, color="#2CA02C")
-
-    def export(event):
-        try:
-            paths = save_abp(state["data"])
-            export_msg.set_color("#2CA02C")
-            export_msg.set_text("Exported: " + "  |  ".join(paths))
-        except Exception as e:
-            export_msg.set_color("#D62728")
-            export_msg.set_text(f"Export error: {e}")
-        fig.canvas.draw_idle()
-
-    export_button.on_clicked(export)
+    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
+    exporter = StreamExporter("pression_arterielle", lambda duration, k: stream_chunk(params, duration, k))
+    export_button = add_stream_button(fig, exporter, [0.69, 0.04, 0.11, 0.05], (0.08, 0.055))
 
     # ----------------------------------
     # Afficher / cacher les points de contrôle des courbes

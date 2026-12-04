@@ -1,10 +1,9 @@
-import json
 import math
-import os
-from datetime import datetime
 
 import numpy as np
 import matplotlib.pyplot as plt
+
+from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
 
 '''
 Implémentation de capnosyn —— capnogramme synthétique (courbe de CO2 expiré)
@@ -27,7 +26,7 @@ Entrées :
 sfco2:    fréquence d'échantillonnage (Hz)
 N:        nombre de cycles respiratoires à générer
 anoise:   amplitude du bruit additif uniforme (mmHg)
-rr_resp:   fréquence respiratoire moyenne (cycles/minute)
+rr_resp:  fréquence respiratoire moyenne (cycles/minute)
 rrstd:    écart-type de la fréquence respiratoire (cycles/minute)
 ieratio:  durée d'expiration / durée d'inspiration, environ 2 en temps normal (I:E = 1:2)
 etco2:    pression partielle de CO2 en fin d'expiration (mmHg), normale 35~45
@@ -274,11 +273,12 @@ def check_params(params=None):
     return p
 
 
-def generate_capno(params=None):
+def generate_capno(params=None, duration=None):
     '''
     Fonction principale : paramètres -> données du capnogramme.
 
     params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
+    duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
     Renvoie un dictionnaire directement sérialisable en JSON :
         signal     : "capnography"
         params     : paramètres complets utilisés
@@ -289,9 +289,10 @@ def generate_capno(params=None):
         phase_labels : nom des marqueurs 0..3
     '''
     p = check_params(params)
+    span = p["time_to_draw"] if duration is None else duration
     co2, phases = capnosyn(
         sfco2=p["sfco2"],
-        N=calc_N(p["rr_resp"], p["time_to_draw"]),
+        N=calc_N(p["rr_resp"], span),
         anoise=p["anoise"],
         rr_resp=p["rr_resp"],
         rrstd=p["rrstd"],
@@ -306,7 +307,7 @@ def generate_capno(params=None):
     t = np.arange(len(co2)) / p["sfco2"]
 
     # On ne garde que la fenêtre demandée
-    keep = t <= p["time_to_draw"]
+    keep = t <= span
     t, co2, phases = t[keep], co2[keep], phases[keep]
 
     return {
@@ -320,36 +321,22 @@ def generate_capno(params=None):
     }
 
 
-def export_capno(data, fmt="csv"):
+def stream_chunk(params, duration, k):
     '''
-    Convertit les données renvoyées par generate_capno() en texte exportable.
-    fmt = "csv"  : une ligne par échantillon (time_s, co2_mmHg, phase)
-    fmt = "json" : paramètres + mesures + échantillons
+    Morceau de courbe pour l'export en flux (voir stream_export.py) :
+    `duration` secondes générées avec la graine seed + k.
+    Colonnes : value = CO2 (mmHg) ; etco2 (mmHg) et rr (/min) = lectures du moniteur,
+    mises à jour à chaque fin d'expiration (point EtCO2), mesurées sur les 20 dernières s.
     '''
-    if fmt == "csv":
-        lines = ["time_s,co2_mmHg,phase"]
-        for t, c, ph in zip(data["t"], data["co2"], data["phases"]):
-            label = data["phase_labels"][ph] if ph >= 0 else ""
-            lines.append(f"{t},{c},{label}")
-        return "\n".join(lines) + "\n"
-    if fmt == "json":
-        content = dict(data)
-        content["exported_at"] = datetime.now().isoformat(timespec="seconds")
-        return json.dumps(content, indent=2, ensure_ascii=False)
-    raise ValueError(f"Format inconnu : {fmt} (csv ou json)")
-
-
-def save_capno(data, folder="exports", formats=("csv", "json")):
-    '''Enregistre les données dans des fichiers horodatés ; renvoie les chemins créés'''
-    os.makedirs(folder, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    paths = []
-    for fmt in formats:
-        path = os.path.join(folder, f"capno_{stamp}.{fmt}")
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(export_capno(data, fmt))
-        paths.append(path)
-    return paths
+    p = dict(params)
+    p["seed"] = int(p.get("seed", 0)) + k
+    data = generate_capno(p, duration=duration)
+    t, co2, phases = np.asarray(data["t"]), np.asarray(data["co2"]), np.asarray(data["phases"])
+    readings = causal_readings(
+        t, np.where(phases == 2)[0],
+        lambda a, b: measured_only(monitor_readings(t[a:b], co2[a:b], phases[a:b])),
+        window=20, decimals={"etco2": 1, "rr": 1})
+    return make_chunk(t, {"value": data["co2"], **readings}, phases, data["phase_labels"])
 
 
 # ======================================================================
@@ -366,7 +353,7 @@ def interactive_capno():
 
     params = dict(DEFAULT_PARAMS)
     state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
-             "data": None}    # dernières données générées (pour l'export)
+             "data": None}    # dernières données générées (pour l'affichage moniteur)
 
     def generate():
         data = generate_capno(params)
@@ -434,6 +421,7 @@ def interactive_capno():
     # ----------------------------------
 
     def redraw():
+        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
         try:
             t, co2, phases = generate()
             line.set_data(t, co2)
@@ -502,20 +490,9 @@ def interactive_capno():
 
     new_button.on_clicked(new_breaths)
 
-    export_button = Button(fig.add_axes([0.69, 0.04, 0.11, 0.05]), "Export data")
-    export_msg = fig.text(0.08, 0.055, "", fontsize=9, color="#2CA02C")
-
-    def export(event):
-        try:
-            paths = save_capno(state["data"])
-            export_msg.set_color("#2CA02C")
-            export_msg.set_text("Exported: " + "  |  ".join(paths))
-        except Exception as e:
-            export_msg.set_color("#D62728")
-            export_msg.set_text(f"Export error: {e}")
-        fig.canvas.draw_idle()
-
-    export_button.on_clicked(export)
+    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
+    exporter = StreamExporter("capnography", lambda duration, k: stream_chunk(params, duration, k))
+    export_button = add_stream_button(fig, exporter, [0.69, 0.04, 0.11, 0.05], (0.08, 0.055))
 
     # ----------------------------------
     # Afficher / cacher les points de contrôle des courbes
