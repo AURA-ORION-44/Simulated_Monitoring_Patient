@@ -1,5 +1,6 @@
 '''
-Moniteur multi-paramètres : une fenêtre, quatre boutons (ECG, SpO2, ABP, CO2).
+Moniteur multi-paramètres : une fenêtre, cinq boutons (ECG, SpO2, ABP, CO2, et les
+quatre courbes du même patient ensemble, voir moniteur.py).
 
 Chaque bouton affiche, dans la même fenêtre, l'interface matplotlib complète du
 simulateur choisi (curseurs, presets, Reset, export, Hide points...).
@@ -19,6 +20,7 @@ from matplotlib.figure import Figure
 
 from capnography import interactive_capno
 from ecg import interactive_ecg
+from moniteur import interactive_monitor
 from pression_arterielle import interactive_abp
 from spo2 import interactive_spo2
 
@@ -28,6 +30,7 @@ INTERFACES = {
     "SpO2": interactive_spo2,
     "Arterial blood pressure": interactive_abp,
     "CO2": interactive_capno,
+    "All curves (same patient)": interactive_monitor,
 }
 
 

@@ -14,7 +14,7 @@ Implémentation de abpsyn —— courbe de pression artérielle invasive synthé
 
 function [p, imarks] = abpsyn(sfabp, N, anoise, hrmean, hrstd, lfhfratio, sfint,
                               sys, dia, lvet, peakfrac, notch, tau, zc, regurg,
-                              ppv, fresp, damping, fn, seed)
+                              ppv, fresp, damping, fn, seed, T)
 
 Sorties :
 p:        pression artérielle (mmHg), un élément par échantillon
@@ -50,6 +50,8 @@ damping:  coefficient d'amortissement du capteur (ζ), optimal ~0,6~0,7 ;
           < 0,4 = ligne sous-amortie (systole surestimée), > 1 = ligne sur-amortie
 fn:       fréquence propre du système cathéter + capteur (Hz)
 seed:     graine aléatoire ; une fois fixée, la courbe ne saute pas quand on bouge les curseurs
+T:        durées des battements (s) imposées, par ex. le rythme partagé avec l'ECG et le SpO2 ;
+          None = tirées ici par beat_durations (et N = len(T) sinon)
 
 Principe du modèle (modèle de Windkessel à 3 éléments) :
 
@@ -94,6 +96,20 @@ def beat_durations(N, hrmean, hrstd, lfhfratio):
     return np.clip(T, 0.25, 3.0)
 
 
+def delay_beats(T, delay):
+    '''
+    Retard du pouls (temps de transit depuis le cœur) : renvoie (T2, shift).
+    T2 = T précédé d'assez de battements (de durée T[0]) pour couvrir `delay`.
+    Si on coupe les `shift` premières secondes de la courbe générée avec T2,
+    le battement k de T commence exactement à starts[k] + delay, et la courbe
+    est remplie dès t = 0 (pas de trou au début).
+    '''
+    T = np.asarray(T, dtype=float)
+    n_before = int(np.ceil(delay / T[0]))
+    shift = n_before * T[0] - delay
+    return np.concatenate((np.full(n_before, T[0]), T)), shift
+
+
 def local_min(x, i0, i1):
     '''Premier minimum local de x dans [i0, i1), ou None s'il n'y en a pas'''
     i0 = max(i0, 1)
@@ -123,7 +139,8 @@ def abpsyn(sfabp=250,
            fresp=0.2,
            damping=0.65,
            fn=20,
-           seed=None):
+           seed=None,
+           T=None):
 
     # vérifier que sfint est un multiple entier de sfabp (comme dans ecgsyn)
     q = int(round(sfint / sfabp))
@@ -137,7 +154,11 @@ def abpsyn(sfabp=250,
     dia = min(dia, sys - 5)     # la diastolique doit rester sous la systolique
 
     # ---------- 1. Durée de chaque battement ----------
-    T = beat_durations(N, hrmean, hrstd, lfhfratio)
+    if T is None:
+        T = beat_durations(N, hrmean, hrstd, lfhfratio)
+    else:
+        T = np.asarray(T, dtype=float)      # rythme partagé, fourni par l'appelant
+        N = len(T)
     starts = np.concatenate(([0.0], np.cumsum(T)[:-1]))
     Ts = np.minimum(lvet * np.sqrt(T), 0.6 * T)       # durée de la systole
 
@@ -395,12 +416,14 @@ def check_params(params=None):
     return p
 
 
-def generate_abp(params=None, duration=None):
+def generate_abp(params=None, duration=None, T=None, delay=0.0):
     '''
     Fonction principale : paramètres -> données de pression artérielle.
 
     params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
     duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
+    T : durées des battements (s) partagées avec les autres courbes ; None = tirées ici.
+    delay : retard (s) du pouls radial après le pic R de l'ECG ; 0 = pas de retard.
     Renvoie un dictionnaire directement sérialisable en JSON :
         signal      : "abp"
         params      : paramètres complets utilisés
@@ -412,6 +435,13 @@ def generate_abp(params=None, duration=None):
     '''
     prm = check_params(params)
     span = prm["time_to_draw"] if duration is None else duration
+    # Retard du pouls : battements ajoutés avant t = 0, puis début coupé (shift secondes)
+    shift = 0.0
+    if delay > 0:
+        if T is None:
+            np.random.seed(prm["seed"])
+            T = beat_durations(calc_N(prm["hrmean"], span), prm["hrmean"], prm["hrstd"], 0.6)
+        T, shift = delay_beats(T, delay)
     p, marks = abpsyn(
         sfabp=prm["sfabp"],
         N=calc_N(prm["hrmean"], span),
@@ -429,7 +459,10 @@ def generate_abp(params=None, duration=None):
         fn=prm["fn"],
         fresp=prm["rr_resp"] / 60,
         seed=prm["seed"],
+        T=T,
     )
+    cut = int(round(shift * prm["sfabp"]))     # 0 sans retard
+    p, marks = p[cut:], marks[cut:]
     t = np.arange(len(p)) / prm["sfabp"]
 
     # On ne garde que la fenêtre demandée

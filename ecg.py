@@ -195,7 +195,8 @@ def ecgsyn(sfecg=256,
            bi=[0.25, 0.1, 0.1, 0.1, 0.4], # PQRST
            rrjitter=0.0,
            fwave=0.0,
-           fwave_freq=6.0
+           fwave_freq=6.0,
+           T=None
            ):
 
     # rr: rr process
@@ -204,6 +205,7 @@ def ecgsyn(sfecg=256,
     # ti = angles of extrema[radians]
     # ai = z - position of extrema
     # bi = Gaussian width of peaks
+    # T = beat durations (s) shared with the other curves; None = random rr process
 
     # adjust extrema parameters for mean heart rate
     hrfact = math.sqrt(hrmean / 60)
@@ -238,39 +240,45 @@ def ecgsyn(sfecg=256,
     flostd = 0.01
     fhistd = 0.01
 
-    # calculate time scales for rr and total output
-    sampfreqrr = 1
-    trr = 1 / sampfreqrr
-    tstep = 1 / sfecg
-    rrmean = (60 / hrmean)
-    Nrr = 2 ** (math.ceil(np.log2(N * rrmean / trr)))
-
-    # compute rr process
-    rr0 = rrprocess(flo, fhi, flostd, fhistd, lfhfratio, hrmean, hrstd, sampfreqrr, Nrr)
-
-    # upsample rr time series from 1 Hz to sfint Hz
-    idx = np.arange(0.0, len(rr0), 1.0)
-    idx_interp = np.arange(0.0, len(rr0), 1/sfint)
-    rr = np.interp(idx_interp, idx, rr0)
-
-    # make the rr n time series
     dt = 1 / sfint
-    rrn = np.zeros(len(rr))
-    tecg = 0
+    if T is None:
+        # calculate time scales for rr and total output
+        sampfreqrr = 1
+        trr = 1 / sampfreqrr
+        tstep = 1 / sfecg
+        rrmean = (60 / hrmean)
+        Nrr = 2 ** (math.ceil(np.log2(N * rrmean / trr)))
 
-    i = 0
-    while i < len(rr):
-        rr_beat = rr[i]
-        if rrjitter > 0:
-            # intervalle RR irrégulier battement par battement (ex. fibrillation atriale)
-            rr_beat = max(rr_beat * (1 + rrjitter * np.random.randn()), 0.2)
-        tecg += rr_beat
-        ip = int(np.round(tecg / dt))-1
-        for ii in np.arange(i, ip):
-            if ii >= len(rr):
-                break
-            rrn[ii] = rr_beat
-        i = ip
+        # compute rr process
+        rr0 = rrprocess(flo, fhi, flostd, fhistd, lfhfratio, hrmean, hrstd, sampfreqrr, Nrr)
+
+        # upsample rr time series from 1 Hz to sfint Hz
+        idx = np.arange(0.0, len(rr0), 1.0)
+        idx_interp = np.arange(0.0, len(rr0), 1/sfint)
+        rr = np.interp(idx_interp, idx, rr0)
+
+        # make the rr n time series
+        rrn = np.zeros(len(rr))
+        tecg = 0
+
+        i = 0
+        while i < len(rr):
+            rr_beat = rr[i]
+            if rrjitter > 0:
+                # intervalle RR irrégulier battement par battement (ex. fibrillation atriale)
+                rr_beat = max(rr_beat * (1 + rrjitter * np.random.randn()), 0.2)
+            tecg += rr_beat
+            ip = int(np.round(tecg / dt))-1
+            for ii in np.arange(i, ip):
+                if ii >= len(rr):
+                    break
+                rrn[ii] = rr_beat
+            i = ip
+    else:
+        # shared rhythm: no random rr process, the beats last exactly T[k]
+        # (an irregular rhythm, like atrial fibrillation, is already in T)
+        rrn = rr_from_durations(T, sfint)
+        rr = rrn
     Nt = len(rr)-1
 
     x0 = [1, 0, 0.04]
@@ -315,6 +323,13 @@ def ecgsyn(sfecg=256,
     s = z + anoise * eta
 
     return (s, ipeaks)
+
+def rr_from_durations(T, sfint):
+    # One value per internal sample: the duration of the beat in progress.
+    # Beat k covers the samples from round(start_k * sfint) to round(end_k * sfint).
+    T = np.asarray(T, dtype=float)
+    bounds = np.round(np.concatenate(([0.0], np.cumsum(T))) * sfint).astype(int)
+    return np.repeat(T, np.diff(bounds))
 
 def rrprocess(flo, fhi, flostd, fhistd, lfhfratio, hrmean, hrstd, sfrr, n):
     w1 = 2*np.pi*flo
@@ -619,6 +634,165 @@ def format_readings(r):
 def format_status(r):
     '''Libellé du rythme + alarmes'''
     return "\n".join([r["rhythm"]] + r["alarms"])
+
+
+# ======================================================================
+# Génération sans interface graphique : paramètres -> données de l'ECG
+# (utilisée par patient.py, verif_patient.py et moniteur.py, avec le rythme partagé T)
+# ======================================================================
+
+PEAK_LABELS = ["P", "Q", "R", "S", "T"]
+
+# Ondes en plus, ajoutées seulement si leur amplitude wave_ST / wave_U n'est pas 0 :
+# nom -> (angle en degrés, largeur), comme ti et bi dans ecgsyn (valeurs des presets STEMI et AVC)
+EXTRA_WAVES = {
+    "ST": (45, 0.30),   # dôme sur le segment ST : sus-décalage ST de l'infarctus
+    "U": (172, 0.25),   # onde U après l'onde T (AVC, hypokaliémie)
+}
+
+# Paramètres par défaut d'une simulation
+# (wave_P ... wave_T = amplitudes ai des ondes P, Q, R, S, T ; wave_ST, wave_U = ondes en plus,
+#  0 = absentes ; fwave = ondes f de la fibrillation auriculaire (mV) ;
+#  vf = amplitude (mV) de la fibrillation ventriculaire, 0 = pas de fibrillation ventriculaire)
+DEFAULT_PARAMS = {
+    "time_to_draw": 2,
+    "anoise": 0.0,
+    "hrmean": 100,
+    "hrstd": 1.0,
+    "lfhfratio": 0.6,
+    "sfecg": 256,
+    "sfint": 512,
+    "wave_P": 1.2,
+    "wave_Q": -5,
+    "wave_R": 30,
+    "wave_S": -7.5,
+    "wave_T": 0.75,
+    "wave_ST": 0.0,
+    "wave_U": 0.0,
+    "fwave": 0.0,
+    "vf": 0.0,
+    "seed": 0,
+}
+
+# Paramètres réglables : libellé et bornes
+PARAM_SPECS = {
+    "time_to_draw": {"label": "Window of time (s)", "min": 0.1, "max": 10},
+    "hrmean": {"label": "Heart rate (BPM)", "min": 40, "max": 180},
+    "hrstd": {"label": "HR standard deviation", "min": 0, "max": 10},
+    "lfhfratio": {"label": "LF/HF ratio", "min": 0.1, "max": 3},
+    "anoise": {"label": "Noise amplitude", "min": 0, "max": 0.5},
+    "wave_P": {"label": "P amplitude", "min": -20, "max": 30},
+    "wave_Q": {"label": "Q amplitude", "min": -20, "max": 30},
+    "wave_R": {"label": "R amplitude", "min": -20, "max": 50},
+    "wave_S": {"label": "S amplitude", "min": -20, "max": 30},
+    "wave_T": {"label": "T amplitude", "min": -20, "max": 30},
+    "wave_ST": {"label": "ST amplitude", "min": -20, "max": 30},
+    "wave_U": {"label": "U amplitude", "min": -20, "max": 30},
+    "fwave": {"label": "AF f waves (mV)", "min": 0, "max": 0.3},
+    "vf": {"label": "VF amplitude (mV)", "min": 0, "max": 1},
+}
+
+INT_PARAMS = {"sfecg", "sfint", "seed"}
+
+
+def check_params(params=None):
+    '''
+    Complète les paramètres donnés avec les valeurs par défaut et les vérifie.
+    Lève ValueError si un paramètre est inconnu ou hors bornes.
+    '''
+    p = dict(DEFAULT_PARAMS)
+    for name, value in (params or {}).items():
+        if name not in DEFAULT_PARAMS:
+            raise ValueError(f"Paramètre inconnu : {name}")
+        value = int(value) if name in INT_PARAMS else float(value)
+        spec = PARAM_SPECS.get(name)
+        if spec and not spec["min"] <= value <= spec["max"]:
+            raise ValueError(f"{name} doit être entre {spec['min']} et {spec['max']}")
+        p[name] = value
+    if p["sfecg"] <= 0 or p["sfint"] <= 0 or p["sfint"] % p["sfecg"] != 0:
+        raise ValueError("sfint doit être un multiple entier de sfecg")
+    return p
+
+
+def generate_ecg(params=None, duration=None, T=None):
+    '''
+    Fonction principale : paramètres -> données de l'ECG.
+
+    params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
+    duration : durée générée (s) ; par défaut time_to_draw.
+    T : durées des battements (s) partagées avec les autres courbes ; None = tirées ici.
+    Renvoie un dictionnaire directement sérialisable en JSON :
+        signal      : "ecg"
+        params      : paramètres complets utilisés
+        readings    : valeurs lues comme sur un moniteur (hr)
+        t           : temps (s)
+        ecg         : amplitude de l'ECG (mV)
+        peaks       : marqueur de chaque échantillon (-1, 0..4 = P, Q, R, S, T, puis ST, U si présentes)
+        peak_labels : nom des marqueurs
+    '''
+    p = check_params(params)
+    span = p["time_to_draw"] if duration is None else duration
+    # graine fixe : mêmes paramètres -> même courbe
+    np.random.seed(p["seed"])
+
+    # Ondes P, Q, R, S, T (comme les valeurs par défaut d'ecgsyn) + ondes en plus si demandées
+    labels = list(PEAK_LABELS)
+    ti = [-70, -15, 0, 15, 100]
+    ai = [p[f"wave_{w}"] for w in PEAK_LABELS]
+    bi = [0.25, 0.1, 0.1, 0.1, 0.4]
+    for w, (angle, width) in EXTRA_WAVES.items():
+        if p[f"wave_{w}"] != 0:
+            labels.append(w)
+            ti.append(angle)
+            ai.append(p[f"wave_{w}"])
+            bi.append(width)
+
+    if p["vf"] > 0:
+        # Fibrillation ventriculaire : plus de battements, donc ni T ni ondes repérées
+        n = int(span * p["sfecg"]) + 1
+        rng = np.random.default_rng(p["seed"])
+        s = p["vf"] * fibrillation_signal(n, p["sfecg"], freq=5.0, irregularity=0.3, rng=rng)
+        peaks = -np.ones(n)
+    else:
+        s, peaks = ecgsyn(
+            sfecg=p["sfecg"],
+            N=calc_N(p["hrmean"], span),
+            anoise=p["anoise"],
+            hrmean=p["hrmean"],
+            hrstd=p["hrstd"],
+            lfhfratio=p["lfhfratio"],
+            sfint=p["sfint"],
+            ti=ti,
+            ai=ai,
+            bi=bi,
+            fwave=p["fwave"],
+            T=T,
+        )
+    s = np.asarray(s)
+    peaks = np.asarray(peaks).astype(int)
+    if p["wave_P"] == 0:
+        peaks[peaks == 0] = -1      # pas d'onde P (ex. fibrillation auriculaire) : pas de point P
+    t = np.arange(len(s)) / p["sfecg"]
+
+    # On ne garde que la fenêtre demandée
+    keep = t <= span
+    t, s, peaks = t[keep], s[keep], peaks[keep]
+
+    return {
+        "signal": "ecg",
+        "params": p,
+        "readings": {"hr": heart_rate(t, peaks)},
+        "t": np.round(t, 4).tolist(),
+        "ecg": np.round(s, 4).tolist(),
+        "peaks": peaks.tolist(),
+        "peak_labels": labels,
+    }
+
+
+def heart_rate(t, peaks, r_index=2):
+    '''Fréquence cardiaque (/min) à partir des pics R, None s'il y en a moins de 2'''
+    r = np.where(np.asarray(peaks) == r_index)[0]
+    return float(60 / np.mean(np.diff(np.asarray(t)[r]))) if len(r) >= 2 else None
 
 
 # ======================================================================
