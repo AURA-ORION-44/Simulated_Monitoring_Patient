@@ -24,17 +24,23 @@ SPO2_DELAY = 0.25       #finger
 
 
 #   Returns a dictionnary with only the parameters required by the module. 
-def get_parameters_for(module):
+#   values : another patient dictionnary (for example a modified copy of PATIENT), PATIENT by default.
+def get_parameters_for(module, values=None):
+    if values is None:
+        values = PATIENT
     parameters = {}
-    for key,value in PATIENT.items():
+    for key,value in values.items():
         if key in module.DEFAULT_PARAMS : 
             parameters[key]=value
     return parameters
 
 
 # Returns the durations (in seconds) of heart beats for our patient 
-def get_beat_durations():
-    np.random.seed(PATIENT["seed"])
-    n_beats = int(np.ceil(PATIENT["hrmean"]/60*PATIENT["time_to_draw"]*1.3))+2
-    return beat_durations(n_beats,PATIENT["hrmean"],PATIENT["hrstd"],0.6)
+# values : another patient dictionnary, PATIENT by default.
+def get_beat_durations(values=None):
+    if values is None:
+        values = PATIENT
+    np.random.seed(values["seed"])
+    n_beats = int(np.ceil(values["hrmean"]/60*values["time_to_draw"]*1.3))+2
+    return beat_durations(n_beats,values["hrmean"],values["hrstd"],0.6)
 
