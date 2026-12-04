@@ -50,7 +50,7 @@ Boutons disponibles dans chaque fenêtre :
 | **New beats / New breaths** | Génère une nouvelle courbe aléatoire avec les mêmes paramètres |
 | *Clinical presets* | Applique des paramètres typiques d'une situation clinique |
 
-La fenêtre ECG a ses propres boutons : **+ Add wave**, **- Remove wave**, **Reset**, **Start export**
+La fenêtre ECG a ses propres boutons : **+ Add wave**, **- Remove wave**, **Hide points**, **Reset**, **Start export**
 et les *Clinical presets* (Healthy heart, Atrial fibrillation, Ventricular fibrillation,
 Tachycardia, Myocardial infarction (STEMI), Stroke (AVC)) ; **Reset** revient au preset Healthy heart.
 
@@ -255,5 +255,5 @@ print(ecg_readings(t, np.asarray(s), np.asarray(peaks).astype(int), 10, names))
 - Entre deux morceaux de 20 s (et quand on bouge un curseur pendant l'export), la courbe
   repart d'un nouveau battement / cycle : il peut y avoir un petit saut de valeur à cet instant.
 - SpO2 : la désaturation (`desat_t`) se répète dans chaque morceau de 20 s si elle tombe dedans.
-- La fenêtre ECG n'a pas les boutons Hide points / New beats.
+- La fenêtre ECG n'a pas de bouton New beats.
 - Les fenêtres et le moniteur ont besoin d'un écran.

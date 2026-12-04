@@ -840,6 +840,8 @@ def interactive_ecg(fig=None):
     ax.grid(which="major", color="#E6A0A0", linewidth=0.5)
     ax.grid(which="minor", color="#F5DADA", linewidth=0.2)
 
+    points = {"visible": True}   # points des ondes affichés ? (bouton « Hide points »)
+
     def refresh_legend():
         # seulement les ondes actives, avec le nom du preset (P, Q, R, S, T, ST, U...)
         n = len(ti)
@@ -850,7 +852,8 @@ def interactive_ecg(fig=None):
             return
         for i in range(MAX_PEAKS):
             markers[i].set_label(wave_names[i])
-        ax.legend(handles=markers[:n], loc="upper right", ncol=4, fontsize=8)
+        leg = ax.legend(handles=markers[:n], loc="upper right", ncol=4, fontsize=8)
+        leg.set_visible(points["visible"])   # la légende ne décrit que les points
 
     refresh_legend()
 
@@ -1315,7 +1318,26 @@ def interactive_ecg(fig=None):
     # ==========================================
 
     # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
-    export_button = add_stream_button(fig, exporter, [0.66, 0.010, 0.16, 0.04], (0.39, 0.025))
+    export_button = add_stream_button(fig, exporter, [0.66, 0.010, 0.16, 0.04], (0.09, 0.06))
+
+    # ==========================================
+    # HIDE / SHOW POINTS BUTTON
+    # ==========================================
+
+    # Afficher / cacher les points des ondes (P, Q, R, S, T...) et leur légende
+    points_button = Button(fig.add_axes([0.53, 0.010, 0.12, 0.04]), "Hide points")
+
+    def toggle_points(event):
+        points["visible"] = not points["visible"]
+        for m in markers:
+            m.set_visible(points["visible"])
+        leg = ax.get_legend()
+        if leg is not None:
+            leg.set_visible(points["visible"])
+        points_button.label.set_text("Hide points" if points["visible"] else "Show points")
+        fig.canvas.draw_idle()
+
+    points_button.on_clicked(toggle_points)
 
     apply_preset(DEFAULT_PRESET)
 

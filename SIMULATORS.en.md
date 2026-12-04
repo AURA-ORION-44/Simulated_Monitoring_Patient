@@ -50,7 +50,7 @@ Buttons available in every window:
 | **New beats / New breaths** | Generates a new random curve with the same parameters |
 | *Clinical presets* | Applies typical parameters for a clinical situation |
 
-The ECG window has its own buttons: **+ Add wave**, **- Remove wave**, **Reset**, **Start export**
+The ECG window has its own buttons: **+ Add wave**, **- Remove wave**, **Hide points**, **Reset**, **Start export**
 and the *Clinical presets* (Healthy heart, Atrial fibrillation, Ventricular fibrillation,
 Tachycardia, Myocardial infarction (STEMI), Stroke (AVC)); **Reset** goes back to Healthy heart.
 
@@ -253,5 +253,5 @@ print(ecg_readings(t, np.asarray(s), np.asarray(peaks).astype(int), 10, names))
 - Between two 20 s chunks (and when a slider is moved during the export), the curve restarts
   from a new beat / cycle, so there may be a small jump in value at that moment.
 - SpO2: the desaturation (`desat_t`) repeats in every 20 s chunk it falls into.
-- The ECG window has no Hide points / New beats buttons.
+- The ECG window has no New beats button.
 - The windows and the monitor need a display.
