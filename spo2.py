@@ -93,6 +93,20 @@ def beat_durations(N, hrmean, hrstd, lfhfratio):
     return np.clip(T, 0.25, 3.0)
 
 
+def delay_beats(T, delay):
+    '''
+    Retard du pouls (temps de transit depuis le cœur) : renvoie (T2, shift).
+    T2 = T précédé d'assez de battements (de durée T[0]) pour couvrir `delay`.
+    Si on coupe les `shift` premières secondes de la courbe générée avec T2,
+    le battement k de T commence exactement à starts[k] + delay, et la courbe
+    est remplie dès t = 0 (pas de trou au début).
+    '''
+    T = np.asarray(T, dtype=float)
+    n_before = int(np.ceil(delay / T[0]))
+    shift = n_before * T[0] - delay
+    return np.concatenate((np.full(n_before, T[0]), T)), shift
+
+
 def local_min(x, i0, i1):
     '''Premier minimum local de x dans [i0, i1), ou None s'il n'y en a pas'''
     i0 = max(i0, 1)
@@ -422,13 +436,14 @@ def check_params(params=None):
     return p
 
 
-def generate_spo2(params=None, duration=None, T=None):
+def generate_spo2(params=None, duration=None, T=None, delay=0.0):
     '''
     Fonction principale : paramètres -> données d'oxymétrie de pouls.
 
     params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
     duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
     T : durées des battements (s) partagées avec les autres courbes ; None = tirées ici.
+    delay : retard (s) du pouls au doigt après le pic R de l'ECG ; 0 = pas de retard.
     Renvoie un dictionnaire directement sérialisable en JSON :
         signal      : "spo2"
         params      : paramètres complets utilisés
@@ -447,6 +462,13 @@ def generate_spo2(params=None, duration=None, T=None):
     span = window
     if prm["desat"] > 0:
         span = max(span, prm["desat_t"] + prm["desat_dur"] / 2)
+    # Retard du pouls : battements ajoutés avant t = 0, puis début coupé (shift secondes)
+    shift = 0.0
+    if delay > 0:
+        if T is None:
+            np.random.seed(prm["seed"])
+            T = beat_durations(calc_N(prm["hrmean"], span), prm["hrmean"], prm["hrstd"], 0.6)
+        T, shift = delay_beats(T, delay)
     pleth, marks, red, ir, spo2, sao2 = spo2syn(
         sfppg=prm["sfppg"],
         N=calc_N(prm["hrmean"], span),
@@ -461,11 +483,13 @@ def generate_spo2(params=None, duration=None, T=None):
         cohb=prm["cohb"],
         motion=prm["motion"],
         desat=prm["desat"],
-        desat_t=prm["desat_t"],
+        desat_t=prm["desat_t"] + shift,
         desat_dur=prm["desat_dur"],
         seed=prm["seed"],
         T=T,
     )
+    cut = int(round(shift * prm["sfppg"]))     # 0 sans retard
+    pleth, marks, red, ir, spo2, sao2 = (x[cut:] for x in (pleth, marks, red, ir, spo2, sao2))
     t = np.arange(len(pleth)) / prm["sfppg"]
 
     # On ne garde que la fenêtre demandée

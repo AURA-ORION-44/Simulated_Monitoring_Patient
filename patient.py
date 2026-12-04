@@ -17,6 +17,12 @@ PATIENT = {
 }
 
 
+# Pulse transit time: delay (s) between the R wave of the ECG and the start of the pulse wave.
+# The pulse needs time to travel from the heart to the sensor.
+ABP_DELAY = 0.18        #radial artery (wrist)
+SPO2_DELAY = 0.25       #finger
+
+
 #   Returns a dictionnary with only the parameters required by the module. 
 def get_parameters_for(module):
     parameters = {}

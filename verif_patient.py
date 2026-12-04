@@ -23,8 +23,10 @@ T = patient.get_beat_durations()
 starts = np.concatenate(([0.0], np.cumsum(T)[:-1]))   # start time of each beat
 
 ecg_data = ecg.generate_ecg(patient.get_parameters_for(ecg), T=T)
-abp_data = pression_arterielle.generate_abp(patient.get_parameters_for(pression_arterielle), T=T)
-spO2_data = spo2.generate_spo2(patient.get_parameters_for(spo2), T=T)
+# The pulse reaches the wrist (ABP) and the finger (SpO2) a little after the R wave
+abp_data = pression_arterielle.generate_abp(patient.get_parameters_for(pression_arterielle),
+                                            T=T, delay=patient.ABP_DELAY)
+spO2_data = spo2.generate_spo2(patient.get_parameters_for(spo2), T=T, delay=patient.SPO2_DELAY)
 
 
 # Times (s) of the samples that carry a given mark
@@ -39,10 +41,11 @@ abp_feet = mark_times(abp_data, "marks", 0)     # 0 = foot of the pressure wave
 spo2_feet = mark_times(spO2_data, "marks", 0)   # 0 = foot of the pleth wave
 
 print()
-print("Shared rhythm: first beats (s)")
-print(f"{'beat':>4} {'start':>7} {'R ECG':>7} {'ABP foot':>9} {'SpO2 foot':>10}")
+print(f"Shared rhythm: first beats (s), ABP delay {patient.ABP_DELAY} s, SpO2 delay {patient.SPO2_DELAY} s")
+print(f"{'beat':>4} {'start':>7} {'R ECG':>7} {'ABP foot':>9} {'SpO2 foot':>10} {'ABP-R':>7} {'SpO2-R':>7}")
 for k in range(6):
-    print(f"{k:>4} {starts[k]:7.3f} {r_peaks[k]:7.3f} {abp_feet[k]:9.3f} {spo2_feet[k]:10.3f}")
+    print(f"{k:>4} {starts[k]:7.3f} {r_peaks[k]:7.3f} {abp_feet[k]:9.3f} {spo2_feet[k]:10.3f}"
+          f" {abp_feet[k] - r_peaks[k]:7.3f} {spo2_feet[k] - r_peaks[k]:7.3f}")
 
 print()
 print(f"HR ECG  : {ecg_data['readings']['hr']:.1f} /min")
