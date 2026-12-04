@@ -1,6 +1,4 @@
-# ecgsyn-python [![](https://img.shields.io/appveyor/ci/gruntjs/grunt.svg)](https://github.com/lingfliu/ecgsyn-python)
-
-A python implementation of ecgsyn from physionet
+# Simulated Monitoring Patient
 
 ## Multi-parameter monitor
 
@@ -40,7 +38,10 @@ uv run python capnography.py
 - `ecg.py`, `spo2.py`, `pression_arterielle.py`, `capnography.py`: the simulators
   (see `SIMULATEURS.md`)
 
-## ECGSYN
+## ecgsyn-python [![](https://img.shields.io/appveyor/ci/gruntjs/grunt.svg)](https://github.com/lingfliu/ecgsyn-python)
+
+A python implementation of ecgsyn from lingfliu
+
 
 ## Original reference: 
 
