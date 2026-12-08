@@ -1,41 +1,41 @@
 '''
-Export en flux (stream) des courbes simulées.
+Stream export of the simulated curves.
 
-Quand on clique sur « Start export », la courbe est « jouée » en temps réel :
-toutes les TICK_MS millisecondes, les échantillons dont le temps est écoulé sont
-ajoutés à la fin du fichier. Le fichier grandit donc au fil du temps, comme le flux
-d'un moniteur, jusqu'au clic sur « Stop export ».
+When "Start export" is clicked, the curve is "played" in real time:
+every TICK_MS milliseconds, the samples whose time has passed are
+added at the end of the file. So the file grows over time, like the stream
+of a monitor, until "Stop export" is clicked.
 
-Format : JSON Lines (.jsonl), c'est-à-dire un objet JSON par ligne. Chaque ligne
-est un JSON valide à elle seule, ce qui permet de lire le fichier pendant qu'il
-est encore en train d'être écrit (contrairement à un seul gros tableau JSON).
+Format: JSON Lines (.jsonl), that is one JSON object per line. Each line
+is a valid JSON on its own, so the file can be read while it is
+still being written (unlike one big JSON array).
 
-Exemple de lignes :
+Example lines:
     {"type": "ecg", "time": "2026-12-01T10:35:12.345", "value": 0.8312, "hr": 74.8, "mark": "R"}
     {"type": "ecg", "time": "2026-12-01T10:35:12.349", "value": 0.7911, "hr": 74.8, "mark": null}
 
-    type  : "ecg", "spo2", "capnography" ou "pression_arterielle"
-    time  : date et heure réelles de l'échantillon (ISO 8601, à la milliseconde) =
-            heure du clic sur « Start export » + temps écoulé sur la courbe
-    value : valeur de la courbe à cet instant (mV, mmHg, % ...)
-    lectures du moniteur (hr, etco2, rr, sys, dia, map, ppv, spo2, pr, pi...) :
-            mesurées sur les dernières secondes de courbe (jamais sur le futur),
-            mises à jour à chaque battement / cycle respiratoire et constantes
-            entre deux mises à jour ; null tant qu'aucune mesure n'est possible
-    mark  : nom du point de contrôle (pic P/Q/R/S/T, phase...), null sinon
+    type  : "ecg", "spo2", "capnography" or "pression_arterielle"
+    time  : real date and time of the sample (ISO 8601, to the millisecond) =
+            time of the click on "Start export" + time elapsed on the curve
+    value : value of the curve at this moment (mV, mmHg, % ...)
+    monitor readings (hr, etco2, rr, sys, dia, map, ppv, spo2, pr, pi...):
+            measured on the last seconds of curve (never on the future),
+            updated at each beat / breathing cycle and constant
+            between two updates; null as long as no measure is possible
+    mark  : name of the control point (P/Q/R/S/T peak, phase...), null otherwise
 
-Si le simulateur fournit info_fn (cas de l'ECG), le fichier contient aussi des lignes
-« paramètres », écrites au début de l'export puis à chaque changement de paramètres
-(curseur, preset...), juste avant le premier échantillon généré avec ces paramètres :
+If the simulator gives info_fn (the ECG does), the file also contains
+"parameters" lines, written at the start of the export and at each change of parameters
+(slider, preset...), just before the first sample generated with these parameters:
     {"type": "ecg", "time": "...", "record": "parameters", "preset": "Healthy heart", ...}
-    record : "parameters" (les lignes d'échantillons n'ont pas ce champ)
-    time   : instant à partir duquel ces paramètres s'appliquent
-    autres champs : tous les paramètres utilisés pour générer la suite de la courbe
+    record : "parameters" (the sample lines do not have this field)
+    time   : moment from which these parameters apply
+    other fields : all the parameters used to generate the rest of the curve
 
-La courbe est générée par morceaux de CHUNK_SECONDS secondes, chacun avec une
-nouvelle graine aléatoire. Si on bouge un curseur pendant l'export, la suite du
-flux est régénérée immédiatement avec les nouveaux paramètres ; le temps continue
-d'augmenter normalement.
+The curve is generated in pieces of CHUNK_SECONDS seconds, each with a
+new random seed. If a slider is moved during the export, the rest of the
+stream is generated again at once with the new parameters; the time keeps
+increasing normally.
 '''
 
 import glob
@@ -46,25 +46,25 @@ from datetime import datetime, timedelta
 
 import numpy as np
 
-CHUNK_SECONDS = 20.0   # durée d'un morceau de courbe généré d'un coup
-TICK_MS = 100          # intervalle d'écriture dans le fichier
+CHUNK_SECONDS = 20.0   # length of a piece of curve generated at once
+TICK_MS = 100          # interval between two writes to the file
 
 
-# Valeur « pas encore mesurée dans ce morceau » : à l'écriture, elle est remplacée par la
-# dernière valeur écrite (début d'un morceau, changement de paramètres), comme un moniteur
-# qui garde l'affichage précédent tant qu'il n'a pas de nouvelle mesure.
+# Value "not measured yet in this piece": when writing, it is replaced by the
+# last value written (start of a piece, change of parameters), like a monitor
+# that keeps the previous display until it has a new measure.
 NOT_YET = object()
 
 
 def make_chunk(t, columns, marks, mark_labels, hold=()):
     '''
-    Met au format attendu par StreamExporter un morceau de courbe :
-        t           : temps (s) commençant à 0
-        columns     : {"value": [...], autres colonnes éventuelles: [...]}
-        marks       : indice du marqueur de chaque échantillon (-1 = aucun)
-        mark_labels : nom des marqueurs
-        hold        : colonnes dont les None du début (avant la 1re valeur) signifient
-                      « pas encore mesuré » (ex. spo2 avant le premier battement)
+    Puts a piece of curve in the format expected by StreamExporter:
+        t           : time (s) starting at 0
+        columns     : {"value": [...], other possible columns: [...]}
+        marks       : index of the marker of each sample (-1 = none)
+        mark_labels : names of the markers
+        hold        : columns whose None at the start (before the 1st value) mean
+                      "not measured yet" (e.g. spo2 before the first beat)
     '''
     columns = {name: list(values) for name, values in columns.items()}
     for name in hold:
@@ -82,18 +82,18 @@ def make_chunk(t, columns, marks, mark_labels, hold=()):
 
 def causal_readings(t, update_idx, measure, window, decimals):
     '''
-    Lectures du moniteur pour chaque échantillon, comme sur un vrai moniteur :
-    à chaque indice de update_idx (ex. chaque pic R, chaque fin d'expiration),
-    on mesure sur les `window` dernières secondes (jusqu'à cet instant inclus),
-    puis la valeur reste affichée jusqu'à la mise à jour suivante.
+    Monitor readings for each sample, like on a real monitor:
+    at each index of update_idx (e.g. each R peak, each end of breath out),
+    we measure on the last `window` seconds (up to this moment included),
+    then the value stays shown until the next update.
 
-    measure(a, b) : dictionnaire de lectures mesurées sur les échantillons a..b-1 ;
-                    une lecture absente du dictionnaire (pas encore assez de données)
-                    garde sa valeur précédente
-    decimals      : {nom de lecture: nombre de décimales}
-                    (None = valeur non numérique, ex. texte, recopiée telle quelle)
-    Renvoie {nom: liste d'une valeur par échantillon} (NOT_YET avant la 1re mesure ;
-    None = mesure impossible, ex. onde absente).
+    measure(a, b) : dictionary of readings measured on the samples a..b-1;
+                    a reading missing from the dictionary (not enough data yet)
+                    keeps its previous value
+    decimals      : {reading name: number of decimals}
+                    (None = non-numeric value, e.g. text, copied as it is)
+    Returns {name: list of one value per sample} (NOT_YET before the 1st measure;
+    None = measure impossible, e.g. missing wave).
     '''
     t = np.asarray(t, dtype=float)
     n = len(t)
@@ -114,19 +114,19 @@ def causal_readings(t, update_idx, measure, window, decimals):
 
 
 def measured_only(readings):
-    '''Retire les lectures None (pas encore assez de battements / cycles pour les mesurer)'''
+    '''Removes the None readings (not enough beats / cycles yet to measure them)'''
     return {k: v for k, v in readings.items() if v is not None}
 
 
 class StreamExporter:
     '''
-    Écrit une courbe en temps réel dans un fichier JSON Lines.
+    Writes a curve in real time to a JSON Lines file.
 
-    signal_type : valeur du champ "type" de chaque ligne
-    chunk_fn    : chunk_fn(duration, k) -> dict renvoyé par make_chunk(),
-                  le k-ième morceau de `duration` secondes (k sert de graine)
-    info_fn     : (optionnel) info_fn() -> dict de tous les paramètres utilisés,
-                  écrit dans une ligne « parameters » au début et à chaque changement
+    signal_type : value of the "type" field of each line
+    chunk_fn    : chunk_fn(duration, k) -> dict returned by make_chunk(),
+                  the k-th piece of `duration` seconds (k is used as seed)
+    info_fn     : (optional) info_fn() -> dict of all the parameters used,
+                  written in a "parameters" line at the start and at each change
     '''
 
     def __init__(self, signal_type, chunk_fn, folder="exports",
@@ -145,9 +145,9 @@ class StreamExporter:
 
     def start(self):
         '''
-        Supprime les anciens fichiers de flux du même type, ouvre un nouveau fichier
-        horodaté et remet le temps à 0 ; renvoie son chemin.
-        Les fichiers des autres types (ecg, spo2...) ne sont pas touchés.
+        Deletes the old stream files of the same type, opens a new
+        timestamped file and sets the time back to 0; returns its path.
+        The files of the other types (ecg, spo2...) are not touched.
         '''
         os.makedirs(self.folder, exist_ok=True)
         for old in glob.glob(os.path.join(self.folder, f"{self.signal_type}_stream_*.jsonl")):
@@ -156,14 +156,14 @@ class StreamExporter:
         self.path = os.path.join(self.folder, f"{self.signal_type}_stream_{stamp}.jsonl")
         self.file = open(self.path, "w", encoding="utf-8", newline="\n")
         self.t0 = time.monotonic()
-        self.start_datetime = datetime.now()   # date et heure réelles du début de l'export
-        self.chunk = None        # morceau en cours d'écriture
-        self.pos = 0             # prochain échantillon à écrire dans ce morceau
-        self.next_offset = 0.0   # temps du premier échantillon du prochain morceau
-        self.k = 0               # numéro du morceau (graine)
+        self.start_datetime = datetime.now()   # real date and time of the start of the export
+        self.chunk = None        # piece being written
+        self.pos = 0             # next sample to write in this piece
+        self.next_offset = 0.0   # time of the first sample of the next piece
+        self.k = 0               # number of the piece (seed)
         self.lines_written = 0
-        self.last = {}           # dernières lectures écrites (colonnes "hold")
-        self.info_pending = self.info_fn is not None   # ligne « parameters » à écrire
+        self.last = {}           # last readings written ("hold" columns)
+        self.info_pending = self.info_fn is not None   # "parameters" line to write
         return self.path
 
     def stop(self):
@@ -172,7 +172,7 @@ class StreamExporter:
             self.file = None
 
     def invalidate(self):
-        '''Les paramètres ont changé : la suite du flux sera régénérée'''
+        '''The parameters changed: the rest of the stream will be generated again'''
         if self.running and self.chunk is not None:
             if self.pos < len(self.chunk["t"]):
                 self.next_offset = float(self.chunk["t"][self.pos])
@@ -191,7 +191,7 @@ class StreamExporter:
         self.chunk, self.pos = c, 0
 
     def _info_line(self):
-        '''Ligne « parameters » : paramètres utilisés à partir de next_offset'''
+        '''"parameters" line: parameters used from next_offset'''
         stamp = self.start_datetime + timedelta(seconds=self.next_offset)
         row = {"type": self.signal_type, "time": stamp.isoformat(timespec="milliseconds"),
                "record": "parameters", **self.info_fn()}
@@ -206,7 +206,7 @@ class StreamExporter:
             for name in names:
                 v = c["columns"][name][i]
                 if v is NOT_YET:
-                    v = self.last.get(name)     # garder l'affichage précédent
+                    v = self.last.get(name)     # keep the previous display
                 else:
                     self.last[name] = v
                 row[name] = v
@@ -214,7 +214,7 @@ class StreamExporter:
             yield json.dumps(row, ensure_ascii=False)
 
     def tick(self):
-        '''Écrit tous les échantillons dont le temps est écoulé depuis start()'''
+        '''Writes all the samples whose time has passed since start()'''
         if not self.running:
             return
         elapsed = time.monotonic() - self.t0
@@ -237,31 +237,31 @@ class StreamExporter:
             self.lines_written += len(lines)
 
     def elapsed(self):
-        '''Durée (s) écoulée depuis start(), 0 si l'export est arrêté'''
+        '''Time (s) elapsed since start(), 0 if the export is stopped'''
         return time.monotonic() - self.t0 if self.running else 0.0
 
 
 def add_stream_button(fig, exporter, button_rect, msg_xy):
     '''
-    Ajoute à une fenêtre matplotlib le bouton « Start export / Stop export »
-    et le texte d'état, et branche le minuteur qui écrit le flux.
+    Adds to a matplotlib window the "Start export / Stop export" button
+    and the status text, and connects the timer that writes the stream.
 
-    L'export ne s'arrête jamais tout seul : il tourne jusqu'au clic sur
-    « Stop export » (bouton rouge) ou jusqu'à la fermeture de la fenêtre.
-    Pendant l'enregistrement, le texte d'état affiche chaque seconde la durée
-    enregistrée et le nombre de lignes écrites.
-    Renvoie le bouton (à garder dans une variable pour qu'il reste actif).
+    The export never stops on its own: it runs until the click on
+    "Stop export" (red button) or until the window is closed.
+    While recording, the status text shows every second the length
+    recorded and the number of lines written.
+    Returns the button (keep it in a variable so that it stays active).
     '''
     from matplotlib.widgets import Button
 
-    IDLE = ("#D9EAD3", "#B6D7A8")        # vert : prêt à démarrer
-    RECORDING = ("#E06666", "#CC4125")   # rouge : enregistrement en cours
+    IDLE = ("#D9EAD3", "#B6D7A8")        # green: ready to start
+    RECORDING = ("#E06666", "#CC4125")   # red: recording
 
     button = Button(fig.add_axes(button_rect), "Start export",
                     color=IDLE[0], hovercolor=IDLE[1])
     msg = fig.text(msg_xy[0], msg_xy[1], "", fontsize=9, color="#2CA02C")
     timer = fig.canvas.new_timer(interval=TICK_MS)
-    last_shown = [-1]   # dernière seconde affichée (texte rafraîchi 1 fois par seconde)
+    last_shown = [-1]   # last second shown (text refreshed once per second)
 
     def set_button(text, colors):
         button.label.set_text(text)

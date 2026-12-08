@@ -6,62 +6,62 @@ import matplotlib.pyplot as plt
 from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
 
 '''
-Implémentation de capnosyn —— capnogramme synthétique (courbe de CO2 expiré)
-Écrit sur le modèle de ecgsyn :
+capnosyn implementation —— synthetic capnogram (curve of the CO2 breathed out)
+Written on the model of ecgsyn:
 
 function [co2, iphases] = capnosyn(sfco2, N, anoise, rr_resp, rrstd, ieratio,
                                    etco2, etco2std, fico2, risetime, slope,
                                    falltime, deadspace, seed)
 
-Sorties :
-co2:      signal de pression partielle de CO2 (mmHg), un élément par échantillon
-iphases:  tableau de même longueur que co2, qui marque les points clés :
-          0 = début de la phase II (début de la montée expiratoire)
-          1 = début de la phase III (début du plateau alvéolaire)
-          2 = point EtCO2 (fin d'expiration, point le plus haut du plateau)
-          3 = retour à la ligne de base (fin de la descente inspiratoire)
-          -1 = point ordinaire
+Outputs:
+co2:      partial pressure of CO2 (mmHg), one element per sample
+iphases:  array of the same length as co2, that marks the key points:
+          0 = start of phase II (start of the rise when breathing out)
+          1 = start of phase III (start of the alveolar plateau)
+          2 = EtCO2 point (end of breath out, highest point of the plateau)
+          3 = back to the baseline (end of the fall when breathing in)
+          -1 = ordinary point
 
-Entrées :
-sfco2:    fréquence d'échantillonnage (Hz)
-N:        nombre de cycles respiratoires à générer
-anoise:   amplitude du bruit additif uniforme (mmHg)
-rr_resp:  fréquence respiratoire moyenne (cycles/minute)
-rrstd:    écart-type de la fréquence respiratoire (cycles/minute)
-ieratio:  durée d'expiration / durée d'inspiration, environ 2 en temps normal (I:E = 1:2)
-etco2:    pression partielle de CO2 en fin d'expiration (mmHg), normale 35~45
-etco2std: variation de l'EtCO2 d'un cycle à l'autre (mmHg)
-fico2:    CO2 inspiré / ligne de base (mmHg), 0 en temps normal, > 0 en cas de réinhalation
-risetime: durée de la montée de la phase II (s), environ 0,1~0,2 en temps normal,
-          plus longue en cas de bronchospasme (forme en « aileron de requin »)
-slope:    pente du plateau de la phase III (mmHg/s), faible en temps normal,
-          plus forte en cas de pathologie obstructive
-falltime: constante de temps de la descente inspiratoire de la phase 0 (s)
-deadspace:fraction de la durée d'expiration pendant laquelle il n'y a pas encore de CO2
-          (le gaz de l'espace mort anatomique est expiré en premier)
-seed:     graine aléatoire ; une fois fixée, la courbe ne saute pas quand on bouge les curseurs
+Inputs:
+sfco2:    sampling frequency (Hz)
+N:        number of breathing cycles to generate
+anoise:   amplitude of the additive uniform noise (mmHg)
+rr_resp:  mean respiratory rate (cycles/minute)
+rrstd:    standard deviation of the respiratory rate (cycles/minute)
+ieratio:  breath out length / breath in length, about 2 normally (I:E = 1:2)
+etco2:    partial pressure of CO2 at the end of the breath out (mmHg), normal 35~45
+etco2std: variation of the EtCO2 from one cycle to the next (mmHg)
+fico2:    CO2 breathed in / baseline (mmHg), 0 normally, > 0 when rebreathing
+risetime: length of the phase II rise (s), about 0.1~0.2 normally,
+          longer in bronchospasm ("shark fin" shape)
+slope:    slope of the phase III plateau (mmHg/s), small normally,
+          steeper in obstructive disease
+falltime: time constant of the phase 0 fall when breathing in (s)
+deadspace:fraction of the breath out during which there is no CO2 yet
+          (the gas of the anatomical dead space is breathed out first)
+seed:     random seed; once fixed, the curve does not jump when the sliders move
 
-Forme d'un cycle respiratoire (d'abord l'inspiration, puis l'expiration) :
+Shape of a breathing cycle (breath in first, then breath out):
 
   CO2 |              Phase III      EtCO2
       |            ____________-----*
       |           /                  |
-      |  Phase II/                   | Phase 0 (début de l'inspiration suivante, chute rapide)
+      |  Phase II/                   | Phase 0 (start of the next breath in, fast fall)
       | ________/                    |_________
-      |  Phase I (inspiration + gaz de l'espace mort)
+      |  Phase I (breath in + dead space gas)
       +----------------------------------------> t
-         |<- inspiration Ti ->|<---- expiration Te ---->|
+         |<- breath in Ti ->|<---- breath out Te ---->|
 '''
 
 
 def breathprocess(rr_resp, rrstd, N, rng, phi=0.7):
     '''
-    Génère la fréquence respiratoire (cycles/minute) de chaque cycle.
-    Équivalent de rrprocess dans ecg, mais avec un processus AR(1) plus simple :
-    rr[k] = rr_resp + phi*(rr[k-1]-rr_resp) + bruit
-    Plus phi est proche de 1, plus les cycles successifs se ressemblent
-    (variation plus lente).
-    Le coefficient de bruit sqrt(1-phi^2) garantit que l'écart-type global vaut rrstd.
+    Generates the respiratory rate (cycles/minute) of each cycle.
+    Same idea as rrprocess in ecg, but with a simpler AR(1) process:
+    rr[k] = rr_resp + phi*(rr[k-1]-rr_resp) + noise
+    The closer phi is to 1, the more the successive cycles look alike
+    (slower variation).
+    The noise coefficient sqrt(1-phi^2) makes the overall standard deviation equal to rrstd.
     '''
     rr = np.empty(N)
     rr[0] = rr_resp + rrstd * rng.standard_normal()
@@ -89,13 +89,13 @@ def capnosyn(sfco2=100,
     rng = np.random.default_rng(seed)
     N = int(N)
 
-    # Durée de chaque cycle, découpée en inspiration et expiration selon le rapport I:E
+    # Length of each cycle, split into breath in and breath out with the I:E ratio
     rr = breathprocess(rr_resp, rrstd, N, rng)
     T = 60.0 / rr
     Ti = T / (1 + ieratio)
     Te = T - Ti
 
-    # L'EtCO2 varie légèrement d'un cycle à l'autre
+    # The EtCO2 changes a little from one cycle to the next
     etk = etco2 + etco2std * rng.standard_normal(N)
     etk = np.maximum(etk, fico2 + 1)
 
@@ -110,25 +110,25 @@ def capnosyn(sfco2=100,
             iphases[idx] = label
 
     t0 = 0.0
-    prev_end = float(fico2)   # CO2 à la fin de l'expiration précédente, utilisé pour la descente
+    prev_end = float(fico2)   # CO2 at the end of the previous breath out, used for the fall
     for k in range(N):
-        # ---------- Inspiration : descente phase 0 + ligne de base phase I ----------
+        # ---------- Breath in: fall (phase 0) + baseline (phase I) ----------
         ins = (t >= t0) & (t < t0 + Ti[k])
         tau = t[ins] - t0
         co2[ins] = fico2 + (prev_end - fico2) * np.exp(-tau / falltime)
         if k > 0:
             mark(t0 + 3 * falltime, 3)
 
-        # ---------- Expiration : espace mort → montée phase II → plateau phase III ----------
+        # ---------- Breath out: dead space → rise (phase II) → plateau (phase III) ----------
         te0 = t0 + Ti[k]
         ex = (t >= te0) & (t < te0 + Te[k])
         u = t[ex] - te0
 
-        rise = min(risetime, 0.7 * Te[k])          # la montée ne peut pas durer plus que l'expiration
-        mid = deadspace * Te[k] + rise / 2         # milieu de la phase II
-        # Montée douce de 0 à 1, accomplie à peu près dans [mid - rise/2, mid + rise/2]
+        rise = min(risetime, 0.7 * Te[k])          # the rise can not last longer than the breath out
+        mid = deadspace * Te[k] + rise / 2         # middle of phase II
+        # Smooth rise from 0 to 1, done roughly in [mid - rise/2, mid + rise/2]
         S = 0.5 * (1 + np.tanh((u - mid) / (rise / 4)))
-        # Plateau alvéolaire : montée linéaire qui atteint exactement l'EtCO2 en fin d'expiration
+        # Alveolar plateau: linear rise that reaches exactly the EtCO2 at the end of the breath out
         A = np.maximum(etk[k] - slope * (Te[k] - u), fico2)
         co2[ex] = fico2 + (A - fico2) * S
 
@@ -140,7 +140,7 @@ def capnosyn(sfco2=100,
         prev_end = fico2 + (etk[k] - fico2) * S_end
         t0 += T[k]
 
-    # Ajout d'un bruit de mesure uniformément distribué
+    # Adds a uniformly distributed measurement noise
     eta = 2 * rng.random(n) - 1
     co2 = np.maximum(co2 + anoise * eta, 0)
 
@@ -153,8 +153,8 @@ PHASE_LABELS = ["Phase II start", "Phase III start", "EtCO2", "Baseline"]
 
 def monitor_readings(t, co2, iphases):
     '''
-    Comme un moniteur, lit l'EtCO2 et la fréquence respiratoire à partir de la courbe.
-    Renvoie un dictionnaire de nombres (None si la valeur n'est pas mesurable).
+    Like a monitor, reads the EtCO2 and the respiratory rate from the curve.
+    Returns a dictionary of numbers (None if the value can not be measured).
     '''
     t, co2, iphases = np.asarray(t), np.asarray(co2), np.asarray(iphases)
     idx = np.where(iphases == 2)[0]
@@ -164,7 +164,7 @@ def monitor_readings(t, co2, iphases):
 
 
 def format_monitor(readings):
-    '''Texte affiché dans l'encadré noir façon moniteur'''
+    '''Text shown in the black monitor-like box'''
     et = f"{readings['etco2']:5.0f}" if readings["etco2"] is not None else "   --"
     rr = f"{readings['rr']:5.0f}" if readings["rr"] is not None else "   --"
     return f"EtCO2 {et} mmHg\nRR    {rr} /min"
@@ -196,12 +196,12 @@ def main():
 
 
 def calc_N(rr_resp, time_to_draw):
-    # Générer quelques cycles de plus, pour que la courbe remplisse la fenêtre
-    # même si la respiration ralentit
+    # Generate a few more cycles, so that the curve fills the window
+    # even if the breathing slows down
     return max(int(np.ceil(rr_resp / 60 * time_to_draw * 1.3)) + 2, 3)
 
 
-# Paramètres prédéfinis pour des situations cliniques courantes
+# Preset parameters for common clinical situations
 PRESETS = {
     "Normal": dict(rr_resp=15, etco2=38, risetime=0.15, slope=1.0,
                    fico2=0, ieratio=2.0),
@@ -217,11 +217,11 @@ PRESETS = {
 
 
 # ======================================================================
-# Fonctions de génération et d'export, utilisables sans interface graphique
-# (appelées par l'interface matplotlib ci-dessous)
+# Generation and export functions, usable without a graphical interface
+# (called by the matplotlib interface below)
 # ======================================================================
 
-# Paramètres par défaut d'une simulation
+# Default parameters of a simulation
 DEFAULT_PARAMS = {
     "time_to_draw": 20,
     "sfco2": 100,
@@ -237,7 +237,7 @@ DEFAULT_PARAMS = {
     "seed": 0,
 }
 
-# Paramètres réglables : libellé et bornes (utilisés pour les curseurs matplotlib)
+# Adjustable parameters: label and bounds (used for the matplotlib sliders)
 PARAM_SPECS = {
     "time_to_draw": {"label": "Window (s)", "min": 5, "max": 60},
     "rr_resp": {"label": "Resp. rate (/min)", "min": 4, "max": 40},
@@ -256,8 +256,8 @@ INT_PARAMS = {"sfco2", "seed"}
 
 def check_params(params=None):
     '''
-    Complète les paramètres donnés avec les valeurs par défaut et les vérifie.
-    Lève ValueError si un paramètre est inconnu ou hors bornes.
+    Completes the given parameters with the default values and checks them.
+    Raises ValueError if a parameter is unknown or out of bounds.
     '''
     p = dict(DEFAULT_PARAMS)
     for name, value in (params or {}).items():
@@ -275,18 +275,18 @@ def check_params(params=None):
 
 def generate_capno(params=None, duration=None):
     '''
-    Fonction principale : paramètres -> données du capnogramme.
+    Main function: parameters -> capnogram data.
 
-    params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
-    duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
-    Renvoie un dictionnaire directement sérialisable en JSON :
+    params : dictionary (partial or complete) of parameters, see DEFAULT_PARAMS.
+    duration : length generated (s); time_to_draw by default (used by the stream export).
+    Returns a dictionary that can be saved directly as JSON:
         signal     : "capnography"
-        params     : paramètres complets utilisés
-        readings   : valeurs lues comme sur un moniteur (etco2, rr)
-        t          : temps (s)
+        params     : complete parameters used
+        readings   : values read like on a monitor (etco2, rr)
+        t          : time (s)
         co2        : CO2 (mmHg)
-        phases     : marqueur de chaque échantillon (-1, 0, 1, 2, 3)
-        phase_labels : nom des marqueurs 0..3
+        phases     : marker of each sample (-1, 0, 1, 2, 3)
+        phase_labels : names of the markers 0..3
     '''
     p = check_params(params)
     span = p["time_to_draw"] if duration is None else duration
@@ -306,7 +306,7 @@ def generate_capno(params=None, duration=None):
     )
     t = np.arange(len(co2)) / p["sfco2"]
 
-    # On ne garde que la fenêtre demandée
+    # Keep only the requested window
     keep = t <= span
     t, co2, phases = t[keep], co2[keep], phases[keep]
 
@@ -323,10 +323,10 @@ def generate_capno(params=None, duration=None):
 
 def stream_chunk(params, duration, k):
     '''
-    Morceau de courbe pour l'export en flux (voir stream_export.py) :
-    `duration` secondes générées avec la graine seed + k.
-    Colonnes : value = CO2 (mmHg) ; etco2 (mmHg) et rr (/min) = lectures du moniteur,
-    mises à jour à chaque fin d'expiration (point EtCO2), mesurées sur les 20 dernières s.
+    Piece of curve for the stream export (see stream_export.py):
+    `duration` seconds generated with the seed seed + k.
+    Columns: value = CO2 (mmHg); etco2 (mmHg) and rr (/min) = monitor readings,
+    updated at each end of breath out (EtCO2 point), measured on the last 20 s.
     '''
     p = dict(params)
     p["seed"] = int(p.get("seed", 0)) + k
@@ -340,14 +340,14 @@ def stream_chunk(params, duration, k):
 
 
 # ======================================================================
-# Interface interactive matplotlib
+# Interactive matplotlib interface
 # ======================================================================
 
 def interactive_capno(fig=None):
     '''
-    Interface interactive complète.
-    fig : figure matplotlib où dessiner l'interface (utilisé par monitor.py) ;
-          None = ouvre sa propre fenêtre (plt.show()).
+    Full interactive interface.
+    fig : matplotlib figure where the interface is drawn (used by monitor.py);
+          None = opens its own window (plt.show()).
     '''
 
     from matplotlib.widgets import Slider, Button, RadioButtons
@@ -357,8 +357,8 @@ def interactive_capno(fig=None):
     # ----------------------------------
 
     params = dict(DEFAULT_PARAMS)
-    state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
-             "data": None}    # dernières données générées (pour l'affichage moniteur)
+    state = {"busy": False,   # pauses the refresh during a grouped change
+             "data": None}    # last data generated (for the monitor display)
 
     def generate():
         data = generate_capno(params)
@@ -393,7 +393,7 @@ def interactive_capno(fig=None):
                                   s=25, zorder=5, label=PHASE_LABELS[i]))
     ax.legend(loc="upper right", ncol=4, fontsize=9)
 
-    # Affichage façon moniteur
+    # Monitor-like display
     monitor = fig.text(
         0.81, 0.78, "", fontsize=15, family="monospace",
         color="#E0A800", fontweight="bold",
@@ -429,7 +429,7 @@ def interactive_capno(fig=None):
     # ----------------------------------
 
     def redraw():
-        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
+        exporter.invalidate()   # the stream export follows the new parameters
         try:
             t, co2, phases = generate()
             line.set_data(t, co2)
@@ -498,12 +498,12 @@ def interactive_capno(fig=None):
 
     new_button.on_clicked(new_breaths)
 
-    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
+    # Stream export: the .jsonl file grows in real time until "Stop export" is clicked
     exporter = StreamExporter("capnography", lambda duration, k: stream_chunk(params, duration, k))
     export_button = add_stream_button(fig, exporter, [0.69, 0.04, 0.11, 0.05], (0.08, 0.055))
 
     # ----------------------------------
-    # Afficher / cacher les points de contrôle des courbes
+    # Show / hide the control points of the curves
     # ----------------------------------
 
     points_button = Button(fig.add_axes([0.57, 0.04, 0.11, 0.05]), "Hide points")
@@ -512,7 +512,7 @@ def interactive_capno(fig=None):
         visible = not markers[0].get_visible()
         for m in markers:
             m.set_visible(visible)
-        ax.get_legend().set_visible(visible)   # la légende ne décrit que les points
+        ax.get_legend().set_visible(visible)   # the legend only describes the points
         points_button.label.set_text("Hide points" if visible else "Show points")
         fig.canvas.draw_idle()
 
@@ -522,7 +522,7 @@ def interactive_capno(fig=None):
     if standalone:
         plt.show()
     else:
-        fig.widgets_refs = dict(locals())   # garde les curseurs et boutons en vie (voir monitor.py)
+        fig.widgets_refs = dict(locals())   # keeps the sliders and buttons alive (see monitor.py)
 
 
 if __name__ == "__main__":

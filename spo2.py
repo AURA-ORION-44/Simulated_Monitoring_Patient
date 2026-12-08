@@ -4,83 +4,83 @@ import numpy as np
 import matplotlib.pyplot as plt
 from scipy import signal
 
-from ecg import rrprocess   # même processus RR que l'ECG (variabilité de la fréquence cardiaque)
+from ecg import rrprocess   # same RR process as the ECG (heart rate variability)
 from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
 
 r'''
-Implémentation de spo2syn —— oxymètre de pouls synthétique
-(courbe pléthysmographique + calcul de la SpO2, comme un capteur au doigt)
-Écrit sur le modèle de ecgsyn :
+spo2syn implementation —— synthetic pulse oximeter
+(plethysmographic curve + SpO2 computation, like a finger sensor)
+Written on the model of ecgsyn:
 
 function [pleth, imarks, red, ir, spo2, sao2] = spo2syn(sfppg, N, anoise, hrmean, hrstd,
                                    lfhfratio, sao2, pi, reflect, pvi, fresp, cohb,
                                    motion, desat, desat_t, desat_dur, seed, T)
 
-Principe de l'oxymètre de pouls :
-  Le capteur envoie deux lumières à travers le doigt : rouge (660 nm) et infrarouge (940 nm).
-  - L'hémoglobine oxygénée (HbO2) absorbe peu le rouge, la désoxygénée (Hb) l'absorbe beaucoup.
-  - À chaque battement, le volume de sang artériel augmente : la lumière transmise baisse.
-    C'est la partie pulsatile « AC », posée sur une partie continue « DC » (tissus, sang veineux).
-  - L'appareil calcule le « rapport des rapports » :
+Principle of the pulse oximeter:
+  The sensor sends two lights through the finger: red (660 nm) and infrared (940 nm).
+  - Oxygenated hemoglobin (HbO2) absorbs little red light, deoxygenated (Hb) absorbs a lot.
+  - At each beat, the volume of arterial blood increases: the light that goes through drops.
+    This is the pulsatile "AC" part, on top of a constant "DC" part (tissues, venous blood).
+  - The device computes the "ratio of ratios":
         R = (AC_rouge / DC_rouge) / (AC_ir / DC_ir)
-    puis le convertit en saturation par une courbe d'étalonnage empirique :
-        SpO2 ≈ 110 - 25 * R        (R ≈ 0,5 -> ~98 %,  R ≈ 1 -> ~85 %)
-  Ici on fait le chemin inverse pour générer les signaux, puis on refait le calcul
-  comme un vrai oxymètre pour obtenir la SpO2 affichée.
+    then turns it into a saturation with an empirical calibration curve:
+        SpO2 ≈ 110 - 25 * R        (R ≈ 0.5 -> ~98 %,  R ≈ 1 -> ~85 %)
+  Here we go the other way to generate the signals, then we do the computation again
+  like a real oximeter to get the SpO2 shown.
 
-Sorties :
-pleth:    courbe pléthysmographique affichée (% du DC infrarouge), comme sur un moniteur
-imarks:   tableau de même longueur que pleth, qui marque les points clés :
-          0 = pied de l'onde (début du battement)
-          1 = pic systolique
-          2 = incisure dicrote
-          3 = pic diastolique (onde réfléchie)
-          -1 = point ordinaire
-red, ir:  intensités lumineuses brutes reçues par le capteur (unités arbitraires)
-spo2:     SpO2 affichée (%), moyennée sur 4 battements, NaN avant le 1er résultat
-sao2:     saturation artérielle réelle au doigt (%), pour comparaison
+Outputs:
+pleth:    plethysmographic curve shown (% of the infrared DC), like on a monitor
+imarks:   array of the same length as pleth, that marks the key points:
+          0 = foot of the wave (start of the beat)
+          1 = systolic peak
+          2 = dicrotic notch
+          3 = diastolic peak (reflected wave)
+          -1 = ordinary point
+red, ir:  raw light intensities received by the sensor (arbitrary units)
+spo2:     SpO2 shown (%), averaged over 4 beats, NaN before the 1st result
+sao2:     real arterial saturation at the finger (%), to compare
 
-Entrées :
-sfppg:    fréquence d'échantillonnage (Hz)
-N:        nombre de battements cardiaques
-anoise:   bruit électronique uniforme (% du DC), gênant surtout si la perfusion est faible
-hrmean:   fréquence cardiaque moyenne (battements/minute)
-hrstd:    écart-type de la fréquence cardiaque
-lfhfratio:rapport LF/HF (voir rrprocess dans ecg.py)
-sao2:     saturation artérielle réelle (%), normale 95~100
-pi:       indice de perfusion = AC/DC infrarouge (%), normal ~1~5 ;
-          < 0,5 = mauvaise perfusion (froid, choc, vasoconstriction)
-reflect:  amplitude relative de l'onde diastolique (réfléchie), plus grande si artères rigides
-pvi:      variation respiratoire de l'amplitude du pléthysmogramme (%) ;
-          élevée en cas d'hypovolémie (équivalent du PPV de la pression artérielle)
-fresp:    fréquence respiratoire (Hz)
-cohb:     carboxyhémoglobine (%) ; l'oxymètre la confond avec HbO2 -> SpO2 faussement normale
-motion:   amplitude de l'artefact de mouvement (% du DC) ;
-          il touche le rouge et l'infrarouge de la même façon -> R tend vers 1 -> SpO2 ~85 %
-desat:    profondeur d'une désaturation transitoire (points de %), 0 = aucune
-desat_t:  instant du creux de la désaturation (s)
-desat_dur:durée de la désaturation (s)
-seed:     graine aléatoire ; une fois fixée, la courbe ne saute pas quand on bouge les curseurs
-T:        durées des battements (s) imposées, par ex. le rythme partagé avec l'ECG et la pression ;
-          None = tirées ici par beat_durations (et N = len(T) sinon)
+Inputs:
+sfppg:    sampling frequency (Hz)
+N:        number of heart beats
+anoise:   uniform electronic noise (% of DC), a problem mostly when the perfusion is low
+hrmean:   mean heart rate (beats/minute)
+hrstd:    standard deviation of the heart rate
+lfhfratio:LF/HF ratio (see rrprocess in ecg.py)
+sao2:     real arterial saturation (%), normal 95~100
+pi:       perfusion index = infrared AC/DC (%), normal ~1~5;
+          < 0.5 = poor perfusion (cold, shock, vasoconstriction)
+reflect:  relative amplitude of the diastolic (reflected) wave, bigger if the arteries are stiff
+pvi:      respiratory variation of the plethysmogram amplitude (%);
+          high in hypovolemia (equivalent of the PPV of the arterial pressure)
+fresp:    respiratory frequency (Hz)
+cohb:     carboxyhemoglobin (%); the oximeter takes it for HbO2 -> falsely normal SpO2
+motion:   amplitude of the motion artifact (% of DC);
+          it affects red and infrared the same way -> R goes to 1 -> SpO2 ~85 %
+desat:    depth of a temporary desaturation (% points), 0 = none
+desat_t:  moment of the bottom of the desaturation (s)
+desat_dur:length of the desaturation (s)
+seed:     random seed; once fixed, the curve does not jump when the sliders move
+T:        imposed beat durations (s), e.g. the rhythm shared with the ECG and the pressure;
+          None = drawn here by beat_durations (otherwise N = len(T))
 
-Forme d'un battement (somme de deux gaussiennes, comme les ondes PQRST de ecgsyn) :
+Shape of a beat (sum of two gaussians, like the PQRST waves of ecgsyn):
 
-  pleth |      1 pic systolique
+  pleth |      1 systolic peak
         |     /\
-        |    /  \ 2 incisure
-        |   /    \_  3 pic diastolique (souvent un simple épaulement)
+        |    /  \ 2 notch
+        |   /    \_  3 diastolic peak (often just a shoulder)
         |  /       \
-        |_0         \_____0 (battement suivant)
+        |_0         \_____0 (next beat)
         +--------------------------> t
 '''
 
 
 def beat_durations(N, hrmean, hrstd, lfhfratio):
     '''
-    Durée (s) de chaque battement, à partir du processus RR de ecg.py.
-    rrprocess donne une série RR échantillonnée à 1 Hz ; on lit la valeur
-    au moment où commence chaque battement.
+    Length (s) of each beat, from the RR process of ecg.py.
+    rrprocess gives an RR series sampled at 1 Hz; we read the value
+    at the moment each beat starts.
     '''
     rrmean = 60 / hrmean
     Nrr = 2 ** max(2, math.ceil(np.log2(N * rrmean * 1.5 + 2)))
@@ -95,11 +95,11 @@ def beat_durations(N, hrmean, hrstd, lfhfratio):
 
 def delay_beats(T, delay):
     '''
-    Retard du pouls (temps de transit depuis le cœur) : renvoie (T2, shift).
-    T2 = T précédé d'assez de battements (de durée T[0]) pour couvrir `delay`.
-    Si on coupe les `shift` premières secondes de la courbe générée avec T2,
-    le battement k de T commence exactement à starts[k] + delay, et la courbe
-    est remplie dès t = 0 (pas de trou au début).
+    Pulse delay (transit time from the heart): returns (T2, shift).
+    T2 = T with enough beats before it (of length T[0]) to cover `delay`.
+    If the first `shift` seconds of the curve generated with T2 are cut,
+    beat k of T starts exactly at starts[k] + delay, and the curve
+    is filled from t = 0 (no gap at the start).
     '''
     T = np.asarray(T, dtype=float)
     n_before = int(np.ceil(delay / T[0]))
@@ -108,7 +108,7 @@ def delay_beats(T, delay):
 
 
 def local_min(x, i0, i1):
-    '''Premier minimum local de x dans [i0, i1), ou None s'il n'y en a pas'''
+    '''First local minimum of x in [i0, i1), or None if there is none'''
     i0 = max(i0, 1)
     i1 = min(i1, len(x) - 1)
     for i in range(i0, i1):
@@ -137,23 +137,23 @@ def spo2syn(sfppg=125,
             T=None):
 
     if seed is not None:
-        np.random.seed(seed)    # rrprocess et le bruit utilisent np.random
+        np.random.seed(seed)    # rrprocess and the noise use np.random
     N = int(N)
 
-    # ---------- 1. Durée de chaque battement ----------
+    # ---------- 1. Length of each beat ----------
     if T is None:
         T = beat_durations(N, hrmean, hrstd, lfhfratio)
     else:
-        T = np.asarray(T, dtype=float)      # rythme partagé, fourni par l'appelant
+        T = np.asarray(T, dtype=float)      # shared rhythm, given by the caller
         N = len(T)
     starts = np.concatenate(([0.0], np.cumsum(T)[:-1]))
 
     n = int(np.floor(np.sum(T) * sfppg))
     t = np.arange(n) / sfppg
 
-    # ---------- 2. Onde de pouls « propre » : deux gaussiennes par battement ----------
-    # Les positions et largeurs varient avec sqrt(RR), comme la systole dans ecgsyn.
-    # L'onde systolique est asymétrique : montée rapide (largeur 0,05), descente lente (0,10).
+    # ---------- 2. "Clean" pulse wave: two gaussians per beat ----------
+    # The positions and widths change with sqrt(RR), like the systole in ecgsyn.
+    # The systolic wave is asymmetric: fast rise (width 0.05), slow fall (0.10).
     def gauss(tb, mu, s_up, s_down):
         s = np.where(tb < mu, s_up, s_down)
         return np.exp(-0.5 * ((tb - mu) / s) ** 2)
@@ -161,7 +161,7 @@ def spo2syn(sfppg=125,
     p = np.zeros(n)
     for k in range(N):
         sq = math.sqrt(T[k])
-        # amplitude modulée par la respiration (origine du PVI)
+        # amplitude modulated by breathing (origin of the PVI)
         amp = 1 + (pvi / 200) * np.sin(2 * np.pi * fresp * starts[k])
         i0 = max(int((starts[k] - 0.5) * sfppg), 0)
         i1 = min(int((starts[k] + T[k] + 1.0) * sfppg), n)
@@ -169,14 +169,14 @@ def spo2syn(sfppg=125,
         p[i0:i1] += amp * (gauss(tb, 0.17 * sq, 0.05 * sq, 0.10 * sq)
                            + reflect * gauss(tb, 0.40 * sq, 0.12 * sq, 0.12 * sq))
 
-    # Normalisation : pied médian -> 0, pic médian -> 1
+    # Normalization: median foot -> 0, median peak -> 1
     bidx = (starts * sfppg).astype(int)
     bend = np.append(bidx[1:], n)
     pmax = np.median([p[i:j].max() for i, j in zip(bidx, bend)])
     pmin = np.median([p[i:j].min() for i, j in zip(bidx, bend)])
     p = (p - pmin) / (pmax - pmin)
 
-    # ---------- 3. Saturation réelle au doigt (avec désaturation éventuelle) ----------
+    # ---------- 3. Real saturation at the finger (with a possible desaturation) ----------
     sat = np.full(n, float(sao2))
     if desat > 0:
         x = (t - desat_t) / desat_dur
@@ -184,22 +184,22 @@ def spo2syn(sfppg=125,
         sat = sat - desat * bump
     sat = np.clip(sat, 0, 100)
 
-    # Ce que « voit » l'oxymètre : COHb absorbe le rouge comme HbO2
+    # What the oximeter "sees": COHb absorbs red light like HbO2
     sat_seen = np.clip(sat + cohb, 0, 100)
-    R = (110 - sat_seen) / 25                     # inverse de la courbe d'étalonnage
+    R = (110 - sat_seen) / 25                     # inverse of the calibration curve
 
-    # ---------- 4. Intensités lumineuses reçues (loi de Beer-Lambert simplifiée) ----------
-    # Plus il y a de sang dans le doigt, moins la lumière passe : I = DC * (1 - AC/DC * p)
+    # ---------- 4. Light intensities received (simplified Beer-Lambert law) ----------
+    # The more blood in the finger, the less light goes through: I = DC * (1 - AC/DC * p)
     DC_ir, DC_red = 1.0, 0.6
     ir = DC_ir * (1 - (pi / 100) * p)
     red = DC_red * (1 - R * (pi / 100) * p)
 
-    # Légère oscillation de la ligne de base avec la respiration (sang veineux)
+    # Small oscillation of the baseline with breathing (venous blood)
     wander = 1 + 0.003 * np.sin(2 * np.pi * fresp * t)
     ir *= wander
     red *= wander
 
-    # Artefact de mouvement : bruit basse fréquence (0,3~4 Hz), identique sur les deux lumières
+    # Motion artifact: low frequency noise (0.3~4 Hz), the same on both lights
     if motion > 0:
         b, a = signal.butter(2, [0.3, 4], btype="bandpass", fs=sfppg)
         m = signal.filtfilt(b, a, np.random.randn(n))
@@ -207,14 +207,14 @@ def spo2syn(sfppg=125,
         ir *= 1 + (motion / 100) * m
         red *= 1 + (motion / 100) * m
 
-    # Bruit électronique indépendant sur chaque canal
+    # Independent electronic noise on each channel
     ir += DC_ir * (anoise / 100) * (2 * np.random.rand(n) - 1)
     red += DC_red * (anoise / 100) * (2 * np.random.rand(n) - 1)
 
-    # ---------- 5. Calcul de la SpO2, comme un vrai oxymètre ----------
-    # Pour chaque battement : AC = max - min, DC = moyenne, puis R et SpO2.
-    # (Un vrai appareil doit d'abord détecter les battements ; ici on utilise
-    #  les débuts de battement connus pour simplifier.)
+    # ---------- 5. SpO2 computation, like a real oximeter ----------
+    # For each beat: AC = max - min, DC = mean, then R and SpO2.
+    # (A real device must first detect the beats; here we use
+    #  the known beat starts to keep it simple.)
     spo2_beat = np.full(N, np.nan)
     for k in range(N):
         i, j = bidx[k], bend[k]
@@ -225,15 +225,15 @@ def spo2syn(sfppg=125,
         Rk = (ac_r / dc_r) / (ac_i / dc_i)
         spo2_beat[k] = np.clip(110 - 25 * Rk, 0, 100)
 
-    # Valeur affichée : moyenne des 4 derniers battements, mise à jour à la fin de chaque
-    # battement (d'où un léger retard, comme sur un vrai moniteur)
+    # Value shown: mean of the last 4 beats, updated at the end of each
+    # beat (hence a small delay, like on a real monitor)
     spo2 = np.full(n, np.nan)
     for k in range(N):
         val = np.nanmean(spo2_beat[max(0, k - 3):k + 1])
         spo2[bend[k] - 1:] = np.round(val)
 
-    # ---------- 6. Courbe affichée et points clés ----------
-    pleth = (1 - ir / DC_ir) * 100                # en % du DC, l'amplitude vaut donc le PI
+    # ---------- 6. Curve shown and key points ----------
+    pleth = (1 - ir / DC_ir) * 100                # in % of DC, so the amplitude equals the PI
 
     imarks = -np.ones(n, dtype=int)
     for k in range(N):
@@ -241,19 +241,19 @@ def spo2syn(sfppg=125,
         sq = math.sqrt(T[k])
         if e - s < 4:
             continue
-        # 0 : pied = minimum juste avant la montée systolique
+        # 0: foot = minimum just before the systolic rise
         i0 = max(s - int(0.05 * sfppg), 0)
         i1 = min(s + int(0.18 * sq * sfppg), n)
         if i1 > i0:
             imarks[i0 + int(np.argmin(p[i0:i1]))] = 0
-        # 1 : pic systolique
+        # 1: systolic peak
         i1 = min(s + int(0.35 * sq * sfppg), n)
         peak = s + int(np.argmax(p[s:i1]))
         imarks[peak] = 1
-        # 2 et 3 : incisure puis pic diastolique.
-        # Si l'incisure forme un vrai creux, on prend le minimum local puis le maximum qui suit.
-        # Sinon (cas fréquent : simple « épaulement »), on utilise la courbure :
-        # incisure = courbure maximale vers le haut, pic diastolique = courbure maximale vers le bas.
+        # 2 and 3: notch then diastolic peak.
+        # If the notch makes a real dip, we take the local minimum then the maximum that follows.
+        # Otherwise (frequent case: just a "shoulder"), we use the curvature:
+        # notch = maximum upward curvature, diastolic peak = maximum downward curvature.
         w1 = min(peak + int(0.4 * sq * sfppg), e)
         nt = local_min(p, peak + 1, w1)
         if nt is not None:
@@ -281,10 +281,10 @@ MARK_LABELS = ["Foot", "Systolic peak", "Dicrotic notch", "Diastolic peak"]
 
 def monitor_readings(t, pleth, imarks, spo2, sao2):
     '''
-    Comme un moniteur : SpO2, fréquence du pouls (PR), indice de perfusion (PI)
-    et sa variation respiratoire (PVI, Pleth Variability Index),
-    plus la vraie SaO2 en fin de fenêtre (pour comparer) et l'alarme SpO2 < 90 %.
-    Renvoie un dictionnaire de nombres (None si la valeur n'est pas mesurable).
+    Like a monitor: SpO2, pulse rate (PR), perfusion index (PI)
+    and its respiratory variation (PVI, Pleth Variability Index),
+    plus the true SaO2 at the end of the window (to compare) and the SpO2 < 90 % alarm.
+    Returns a dictionary of numbers (None if the value can not be measured).
     '''
     t, pleth, imarks = np.asarray(t), np.asarray(pleth), np.asarray(imarks)
     spo2 = np.asarray(spo2, dtype=float)
@@ -303,7 +303,7 @@ def monitor_readings(t, pleth, imarks, spo2, sao2):
         readings["pr"] = float(60 / np.mean(np.diff(t[feet])))
         pis = [np.ptp(pleth[a:b]) for a, b in zip(feet[:-1], feet[1:])]
         readings["pi"] = float(np.mean(pis))
-        # PVI (Pleth Variability Index) : variation respiratoire du PI, en %
+        # PVI (Pleth Variability Index): respiratory variation of the PI, in %
         if len(pis) >= 3 and max(pis) > 0:
             readings["pvi"] = float(100 * (max(pis) - min(pis)) / max(pis))
     readings["alarm"] = readings["spo2"] is not None and readings["spo2"] < 90
@@ -311,7 +311,7 @@ def monitor_readings(t, pleth, imarks, spo2, sao2):
 
 
 def format_monitor(readings):
-    '''Texte affiché dans l'encadré noir façon moniteur'''
+    '''Text shown in the black monitor-like box'''
     r = readings
     spo2_txt = f"{r['spo2']:3.0f}" if r["spo2"] is not None else " --"
     pr_txt = f"{r['pr']:4.0f}" if r["pr"] is not None else "  --"
@@ -322,7 +322,7 @@ def format_monitor(readings):
 
 
 def to_list(x, decimals):
-    '''Tableau numpy -> liste JSON (les NaN deviennent None, car JSON n'accepte pas NaN)'''
+    '''numpy array -> JSON list (NaN become None, because JSON does not accept NaN)'''
     x = np.round(np.asarray(x, dtype=float), decimals)
     return [None if np.isnan(v) else float(v) for v in x]
 
@@ -353,11 +353,11 @@ def main():
 
 
 def calc_N(hrmean, time_to_draw):
-    # quelques battements de plus pour remplir la fenêtre même si le cœur ralentit
+    # a few more beats to fill the window even if the heart slows down
     return max(int(np.ceil(hrmean / 60 * time_to_draw * 1.3)) + 2, 3)
 
 
-# Paramètres prédéfinis pour des situations cliniques courantes
+# Preset parameters for common clinical situations
 _BASE = dict(time_to_draw=10, hrmean=75, sao2=98, pi=3.0, pvi=5, reflect=0.5,
              cohb=0, motion=0, anoise=0, desat=0)
 PRESETS = {
@@ -372,11 +372,11 @@ PRESETS = {
 
 
 # ======================================================================
-# Fonctions de génération et d'export, utilisables sans interface graphique
-# (appelées par l'interface matplotlib ci-dessous)
+# Generation and export functions, usable without a graphical interface
+# (called by the matplotlib interface below)
 # ======================================================================
 
-# Paramètres par défaut d'une simulation
+# Default parameters of a simulation
 DEFAULT_PARAMS = {
     "time_to_draw": 10,
     "sfppg": 125,
@@ -396,7 +396,7 @@ DEFAULT_PARAMS = {
     "seed": 0,
 }
 
-# Paramètres réglables : libellé et bornes (utilisés pour les curseurs matplotlib). Les 7 premiers = colonne de gauche.
+# Adjustable parameters: label and bounds (used for the matplotlib sliders). The first 7 = left column.
 PARAM_SPECS = {
     "time_to_draw": {"label": "Window (s)", "min": 3, "max": 120},
     "hrmean": {"label": "Heart rate (BPM)", "min": 30, "max": 180},
@@ -419,8 +419,8 @@ INT_PARAMS = {"sfppg", "seed"}
 
 def check_params(params=None):
     '''
-    Complète les paramètres donnés avec les valeurs par défaut et les vérifie.
-    Lève ValueError si un paramètre est inconnu ou hors bornes.
+    Completes the given parameters with the default values and checks them.
+    Raises ValueError if a parameter is unknown or out of bounds.
     '''
     p = dict(DEFAULT_PARAMS)
     for name, value in (params or {}).items():
@@ -438,31 +438,31 @@ def check_params(params=None):
 
 def generate_spo2(params=None, duration=None, T=None, delay=0.0):
     '''
-    Fonction principale : paramètres -> données d'oxymétrie de pouls.
+    Main function: parameters -> pulse oximetry data.
 
-    params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
-    duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
-    T : durées des battements (s) partagées avec les autres courbes ; None = tirées ici.
-    delay : retard (s) du pouls au doigt après le pic R de l'ECG ; 0 = pas de retard.
-    Renvoie un dictionnaire directement sérialisable en JSON :
+    params : dictionary (partial or complete) of parameters, see DEFAULT_PARAMS.
+    duration : length generated (s); time_to_draw by default (used by the stream export).
+    T : beat durations (s) shared with the other curves; None = drawn here.
+    delay : delay (s) of the pulse at the finger after the R peak of the ECG; 0 = no delay.
+    Returns a dictionary that can be saved directly as JSON:
         signal      : "spo2"
-        params      : paramètres complets utilisés
-        readings    : valeurs lues comme sur un moniteur (spo2, pr, pi, sao2, alarm)
-        t           : temps (s)
-        pleth       : pléthysmogramme (% du DC)
-        marks       : marqueur de chaque échantillon (-1, 0, 1, 2, 3)
-        mark_labels : nom des marqueurs 0..3
-        spo2        : SpO2 affichée par l'oxymètre (%), None avant le premier battement
-        sao2        : vraie saturation au doigt (%)
-        red, ir     : intensités lumineuses brutes reçues (rouge, infrarouge)
+        params      : complete parameters used
+        readings    : values read like on a monitor (spo2, pr, pi, sao2, alarm)
+        t           : time (s)
+        pleth       : plethysmogram (% of DC)
+        marks       : marker of each sample (-1, 0, 1, 2, 3)
+        mark_labels : names of the markers 0..3
+        spo2        : SpO2 shown by the oximeter (%), None before the first beat
+        sao2        : true saturation at the finger (%)
+        red, ir     : raw light intensities received (red, infrared)
     '''
     prm = check_params(params)
-    # Si une désaturation est demandée, on génère assez de battements pour la couvrir
+    # If a desaturation is asked, enough beats are generated to cover it
     window = prm["time_to_draw"] if duration is None else duration
     span = window
     if prm["desat"] > 0:
         span = max(span, prm["desat_t"] + prm["desat_dur"] / 2)
-    # Retard du pouls : battements ajoutés avant t = 0, puis début coupé (shift secondes)
+    # Pulse delay: beats added before t = 0, then the start is cut (shift seconds)
     shift = 0.0
     if delay > 0:
         if T is None:
@@ -488,11 +488,11 @@ def generate_spo2(params=None, duration=None, T=None, delay=0.0):
         seed=prm["seed"],
         T=T,
     )
-    cut = int(round(shift * prm["sfppg"]))     # 0 sans retard
+    cut = int(round(shift * prm["sfppg"]))     # 0 without delay
     pleth, marks, red, ir, spo2, sao2 = (x[cut:] for x in (pleth, marks, red, ir, spo2, sao2))
     t = np.arange(len(pleth)) / prm["sfppg"]
 
-    # On ne garde que la fenêtre demandée
+    # Keep only the requested window
     keep = t <= window
     t, pleth, marks = t[keep], pleth[keep], marks[keep]
     red, ir, spo2, sao2 = red[keep], ir[keep], spo2[keep], sao2[keep]
@@ -512,14 +512,14 @@ def generate_spo2(params=None, duration=None, T=None, delay=0.0):
     }
 
 
-# Limites d'alarme (valeurs par défaut usuelles d'un moniteur, adulte)
+# Alarm limits (usual default values of a monitor, adult)
 SPO2_LOW = 90                    # %
 PR_LOW, PR_HIGH = 50, 120        # /min
-PI_LOW = 0.3                     # % : en dessous, perfusion trop faible pour une mesure fiable
+PI_LOW = 0.3                     # %: below, the perfusion is too low for a reliable measure
 
 
 def spo2_alarm(r):
-    '''Raisons d'alarme séparées par "; ", None si pas d'alarme'''
+    '''Alarm reasons separated by "; ", None if no alarm'''
     alarms = []
     if r.get("spo2") is not None and r["spo2"] < SPO2_LOW:
         alarms.append(f"SpO2 low (<{SPO2_LOW})")
@@ -533,22 +533,22 @@ def spo2_alarm(r):
 
 
 def stream_readings(t, pleth, marks, spo2, sao2):
-    '''Lectures exportées : PR, PI, PVI + alarme'''
+    '''Exported readings: PR, PI, PVI + alarm'''
     r = measured_only(monitor_readings(t, pleth, marks, spo2, sao2))
     if "pr" not in r:
-        return {}                                 # pas encore assez de battements
+        return {}                                 # not enough beats yet
     r["alarm"] = spo2_alarm(r)
     return r
 
 
 def stream_chunk(params, duration, k):
     '''
-    Morceau de courbe pour l'export en flux (voir stream_export.py) :
-    `duration` secondes générées avec la graine seed + k.
-    Colonnes : value = pléthysmogramme (% du DC) ; spo2 (%) = SpO2 affichée par
-    l'oxymètre ; lectures du moniteur mises à jour à chaque pied d'onde, mesurées sur
-    les 15 dernières secondes : pr (/min), pi (%), pvi (%), alarm (texte ou None) ;
-    sao2 (%) = vraie saturation (référence du simulateur) ; red, ir = intensités brutes.
+    Piece of curve for the stream export (see stream_export.py):
+    `duration` seconds generated with the seed seed + k.
+    Columns: value = plethysmogram (% of DC); spo2 (%) = SpO2 shown by
+    the oximeter; monitor readings updated at each wave foot, measured on
+    the last 15 seconds: pr (/min), pi (%), pvi (%), alarm (text or None);
+    sao2 (%) = true saturation (reference of the simulator); red, ir = raw intensities.
     '''
     p = dict(params)
     p["seed"] = int(p.get("seed", 0)) + k
@@ -566,14 +566,14 @@ def stream_chunk(params, duration, k):
 
 
 # ======================================================================
-# Interface interactive matplotlib
+# Interactive matplotlib interface
 # ======================================================================
 
 def interactive_spo2(fig=None):
     '''
-    Interface interactive complète.
-    fig : figure matplotlib où dessiner l'interface (utilisé par monitor.py) ;
-          None = ouvre sa propre fenêtre (plt.show()).
+    Full interactive interface.
+    fig : matplotlib figure where the interface is drawn (used by monitor.py);
+          None = opens its own window (plt.show()).
     '''
 
     from matplotlib.widgets import Slider, Button, RadioButtons
@@ -583,8 +583,8 @@ def interactive_spo2(fig=None):
     # ----------------------------------
 
     params = dict(DEFAULT_PARAMS)
-    state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
-             "data": None}    # dernières données générées (pour l'affichage moniteur)
+    state = {"busy": False,   # pauses the refresh during a grouped change
+             "data": None}    # last data generated (for the monitor display)
 
     def generate():
         data = generate_spo2(params)
@@ -597,7 +597,7 @@ def interactive_spo2(fig=None):
     t, pleth, marks, spo2, sao2 = generate()
 
     # ----------------------------------
-    # Figure : pléthysmogramme en haut, tendance SpO2 en dessous
+    # Figure: plethysmogram at the top, SpO2 trend below
     # ----------------------------------
 
     standalone = fig is None
@@ -632,7 +632,7 @@ def interactive_spo2(fig=None):
     ax2.grid(color="#DDDDDD", linewidth=0.5)
     ax2.legend(loc="lower left", ncol=3, fontsize=8)
 
-    # Affichage façon moniteur (cyan = SpO2, rouge si alarme)
+    # Monitor-like display (cyan = SpO2, red if alarm)
     monitor = fig.text(
         0.81, 0.76, "", fontsize=15, family="monospace",
         fontweight="bold",
@@ -669,7 +669,7 @@ def interactive_spo2(fig=None):
     # ----------------------------------
 
     def redraw():
-        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
+        exporter.invalidate()   # the stream export follows the new parameters
         try:
             t, pleth, marks, spo2, sao2 = generate()
             line.set_data(t, pleth)
@@ -747,12 +747,12 @@ def interactive_spo2(fig=None):
 
     new_button.on_clicked(new_beats)
 
-    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
+    # Stream export: the .jsonl file grows in real time until "Stop export" is clicked
     exporter = StreamExporter("spo2", lambda duration, k: stream_chunk(params, duration, k))
     export_button = add_stream_button(fig, exporter, [0.69, 0.03, 0.11, 0.045], (0.07, 0.045))
 
     # ----------------------------------
-    # Afficher / cacher les points de contrôle des courbes
+    # Show / hide the control points of the curves
     # ----------------------------------
 
     points_button = Button(fig.add_axes([0.57, 0.03, 0.11, 0.045]), "Hide points")
@@ -761,7 +761,7 @@ def interactive_spo2(fig=None):
         visible = not markers[0].get_visible()
         for m in markers:
             m.set_visible(visible)
-        ax.get_legend().set_visible(visible)   # la légende ne décrit que les points
+        ax.get_legend().set_visible(visible)   # the legend only describes the points
         points_button.label.set_text("Hide points" if visible else "Show points")
         fig.canvas.draw_idle()
 
@@ -771,7 +771,7 @@ def interactive_spo2(fig=None):
     if standalone:
         plt.show()
     else:
-        fig.widgets_refs = dict(locals())   # garde les curseurs et boutons en vie (voir monitor.py)
+        fig.widgets_refs = dict(locals())   # keeps the sliders and buttons alive (see monitor.py)
 
 
 if __name__ == "__main__":

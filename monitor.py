@@ -1,12 +1,12 @@
 '''
-Moniteur multi-paramètres : une fenêtre, cinq boutons (ECG, SpO2, ABP, CO2, et les
-quatre courbes du même patient ensemble, voir moniteur.py).
+Multi-parameter monitor: one window, five buttons (ECG, SpO2, ABP, CO2, and the
+four curves of the same patient together, see moniteur.py).
 
-Chaque bouton affiche, dans la même fenêtre, l'interface matplotlib complète du
-simulateur choisi (curseurs, presets, Reset, export, Hide points...).
-Une seule interface est affichée à la fois.
+Each button shows, in the same window, the full matplotlib interface of the
+chosen simulator (sliders, presets, Reset, export, Hide points...).
+Only one interface is shown at a time.
 
-Lancer :
+Run:
     uv run python monitor.py
 '''
 
@@ -24,7 +24,7 @@ from moniteur import interactive_monitor
 from pression_arterielle import interactive_abp
 from spo2 import interactive_spo2
 
-# texte du bouton -> fonction qui dessine l'interface dans une figure
+# button text -> function that draws the interface in a figure
 INTERFACES = {
     "Scope": interactive_monitor,
     "ECG": interactive_ecg,
@@ -36,11 +36,11 @@ INTERFACES = {
 
 
 class Monitor:
-    '''Fenêtre principale : barre de boutons en haut, interface choisie en dessous'''
+    '''Main window: button bar at the top, chosen interface below'''
 
     def __init__(self, root):
         self.root = root
-        self.current = None      # nom de l'interface affichée
+        self.current = None      # name of the interface shown
         self.fig = None
         self.canvas = None
         self.toolbar = None
@@ -59,14 +59,14 @@ class Monitor:
         root.protocol("WM_DELETE_WINDOW", self.quit)
 
     def show(self, name):
-        '''Remplace l'interface affichée par celle de `name`'''
+        '''Replaces the interface shown by the one of `name`'''
         if name == self.current:
             return
         self.clear()
 
         self.fig = Figure()
         self.canvas = FigureCanvasTkAgg(self.fig, master=self.area)
-        # barre d'outils matplotlib (zoom, déplacement, enregistrer), comme dans la fenêtre d'origine
+        # matplotlib toolbar (zoom, pan, save), like in the original window
         self.toolbar = NavigationToolbar2Tk(self.canvas, self.area, pack_toolbar=False)
         self.toolbar.pack(side=tk.BOTTOM, fill=tk.X)
         self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
@@ -79,10 +79,10 @@ class Monitor:
             b.config(relief=tk.SUNKEN if n == name else tk.RAISED)
 
     def clear(self):
-        '''Ferme l'interface affichée (arrête aussi un export en cours)'''
+        '''Closes the interface shown (also stops a running export)'''
         if self.fig is None:
             return
-        # même événement que la fermeture d'une fenêtre matplotlib : arrête l'export en flux
+        # same event as closing a matplotlib window: stops the stream export
         self.canvas.callbacks.process("close_event", CloseEvent("close_event", self.canvas))
         self.toolbar.destroy()
         self.canvas.get_tk_widget().destroy()
@@ -100,7 +100,7 @@ def main():
     root.title("Moniteur multi-paramètres")
     root.geometry("1500x950")
     try:
-        root.state("zoomed")     # plein écran (fenêtre maximisée) sous Windows
+        root.state("zoomed")     # full screen (maximized window) on Windows
     except tk.TclError:
         pass
     monitor = Monitor(root)

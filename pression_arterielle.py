@@ -4,76 +4,76 @@ import numpy as np
 import matplotlib.pyplot as plt
 from scipy import signal
 
-from ecg import rrprocess   # même processus RR que l'ECG (variabilité de la fréquence cardiaque)
+from ecg import rrprocess   # same RR process as the ECG (heart rate variability)
 from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
 
 r'''
-Implémentation de abpsyn —— courbe de pression artérielle invasive synthétique
-(ABP, « arterial blood pressure », comme celle d'un cathéter artériel radial en réanimation)
-Écrit sur le modèle de ecgsyn :
+abpsyn implementation —— synthetic invasive arterial pressure curve
+(ABP, "arterial blood pressure", like the one of a radial arterial line in intensive care)
+Written on the model of ecgsyn:
 
 function [p, imarks] = abpsyn(sfabp, N, anoise, hrmean, hrstd, lfhfratio, sfint,
                               sys, dia, lvet, peakfrac, notch, tau, zc, regurg,
                               ppv, fresp, damping, fn, seed, T)
 
-Sorties :
-p:        pression artérielle (mmHg), un élément par échantillon
-imarks:   tableau de même longueur que p, qui marque les points clés de chaque battement :
-          0 = pied de l'onde (pression diastolique, début de l'éjection)
-          1 = pic systolique
-          2 = incisure dicrote (fermeture de la valve aortique)
-          3 = onde dicrote (rebond après l'incisure)
-          -1 = point ordinaire
+Outputs:
+p:        arterial pressure (mmHg), one element per sample
+imarks:   array of the same length as p, that marks the key points of each beat:
+          0 = foot of the wave (diastolic pressure, start of the ejection)
+          1 = systolic peak
+          2 = dicrotic notch (closing of the aortic valve)
+          3 = dicrotic wave (bounce after the notch)
+          -1 = ordinary point
 
-Entrées :
-sfabp:    fréquence d'échantillonnage de la sortie (Hz)
-N:        nombre de battements cardiaques
-anoise:   amplitude du bruit additif uniforme (mmHg)
-hrmean:   fréquence cardiaque moyenne (battements/minute)
-hrstd:    écart-type de la fréquence cardiaque
-lfhfratio:rapport LF/HF de la variabilité cardiaque (voir rrprocess dans ecg.py)
-sfint:    fréquence d'échantillonnage interne, multiple entier de sfabp
-sys:      pression systolique visée (mmHg), normale ~120
-dia:      pression diastolique visée (mmHg), normale ~80
-lvet:     durée d'éjection ventriculaire à 60 bpm (s), ~0,33 ; elle varie avec sqrt(RR)
-peakfrac: position du pic de débit dans l'éjection (0~1), ~0,3 en temps normal ;
-          plus grande = montée lente (rétrécissement aortique : « pulsus tardus »)
-notch:    profondeur de l'incisure dicrote (0 = absente)
-tau:      constante de temps de la décroissance diastolique = R*C (s), ~1,5 ;
-          plus petite = artères plus rigides ou vasodilatation
-zc:       impédance caractéristique de l'aorte (rapportée à R), rend la montée plus raide
-regurg:   fuite diastolique (0~1), simule une insuffisance aortique
-ppv:      variation respiratoire de la pression pulsée (%), « Pulse Pressure Variation » ;
-          > 13 % suggère une hypovolémie (patient répondeur au remplissage)
-fresp:    fréquence respiratoire (Hz), 0,2 Hz = 12 cycles/minute
-damping:  coefficient d'amortissement du capteur (ζ), optimal ~0,6~0,7 ;
-          < 0,4 = ligne sous-amortie (systole surestimée), > 1 = ligne sur-amortie
-fn:       fréquence propre du système cathéter + capteur (Hz)
-seed:     graine aléatoire ; une fois fixée, la courbe ne saute pas quand on bouge les curseurs
-T:        durées des battements (s) imposées, par ex. le rythme partagé avec l'ECG et le SpO2 ;
-          None = tirées ici par beat_durations (et N = len(T) sinon)
+Inputs:
+sfabp:    sampling frequency of the output (Hz)
+N:        number of heart beats
+anoise:   amplitude of the additive uniform noise (mmHg)
+hrmean:   mean heart rate (beats/minute)
+hrstd:    standard deviation of the heart rate
+lfhfratio:LF/HF ratio of the heart rate variability (see rrprocess in ecg.py)
+sfint:    internal sampling frequency, integer multiple of sfabp
+sys:      target systolic pressure (mmHg), normal ~120
+dia:      target diastolic pressure (mmHg), normal ~80
+lvet:     ventricular ejection time at 60 bpm (s), ~0.33; it changes with sqrt(RR)
+peakfrac: position of the flow peak in the ejection (0~1), ~0.3 normally;
+          bigger = slow rise (aortic stenosis: "pulsus tardus")
+notch:    depth of the dicrotic notch (0 = absent)
+tau:      time constant of the diastolic decay = R*C (s), ~1.5;
+          smaller = stiffer arteries or vasodilation
+zc:       characteristic impedance of the aorta (relative to R), makes the rise steeper
+regurg:   diastolic leak (0~1), simulates an aortic regurgitation
+ppv:      respiratory variation of the pulse pressure (%), "Pulse Pressure Variation";
+          > 13 % suggests hypovolemia (patient who responds to fluids)
+fresp:    respiratory frequency (Hz), 0.2 Hz = 12 cycles/minute
+damping:  damping coefficient of the sensor (ζ), best ~0.6~0.7;
+          < 0.4 = underdamped line (systole overestimated), > 1 = overdamped line
+fn:       natural frequency of the catheter + sensor system (Hz)
+seed:     random seed; once fixed, the curve does not jump when the sliders move
+T:        imposed beat durations (s), e.g. the rhythm shared with the ECG and the SpO2;
+          None = drawn here by beat_durations (otherwise N = len(T))
 
-Principe du modèle (modèle de Windkessel à 3 éléments) :
+Principle of the model (3-element Windkessel model):
 
-   débit cardiaque Q(t) ──> [ Zc ] ──┬──> pression P
+   cardiac flow Q(t) ──> [ Zc ] ──┬──> pressure P
                                      │
                                   [R]  [C]     C dPc/dt = Q - Pc/R
                                      │         P = Pc + Zc*Q
                                     ─┴─
 
-   - pendant l'éjection (systole), le ventricule envoie un débit Q > 0 ;
-   - à la fermeture de la valve aortique, un bref reflux crée l'incisure dicrote ;
-   - pendant la diastole, Q = 0 et la pression décroît exponentiellement (constante tau).
+   - during the ejection (systole), the ventricle sends a flow Q > 0;
+   - when the aortic valve closes, a short backflow makes the dicrotic notch;
+   - during the diastole, Q = 0 and the pressure decreases exponentially (constant tau).
 
-Forme d'un battement :
+Shape of a beat:
 
-  P |        1 pic systolique
+  P |        1 systolic peak
     |       /\
-    |      /  \  2 incisure
-    |     /    \/\ 3 onde dicrote
+    |      /  \  2 notch
+    |     /    \/\ 3 dicrotic wave
     |    /        \___
     |   /             \____
-    |__0 pied              \__0 (battement suivant)
+    |__0 foot              \__0 (next beat)
     +------------------------------> t
        |<-systole->|<-- diastole -->|
 '''
@@ -81,9 +81,9 @@ Forme d'un battement :
 
 def beat_durations(N, hrmean, hrstd, lfhfratio):
     '''
-    Durée (s) de chaque battement, à partir du processus RR de ecg.py.
-    rrprocess donne une série RR échantillonnée à 1 Hz ; on lit la valeur
-    au moment où commence chaque battement.
+    Length (s) of each beat, from the RR process of ecg.py.
+    rrprocess gives an RR series sampled at 1 Hz; we read the value
+    at the moment each beat starts.
     '''
     rrmean = 60 / hrmean
     Nrr = 2 ** max(2, math.ceil(np.log2(N * rrmean * 1.5 + 2)))
@@ -98,11 +98,11 @@ def beat_durations(N, hrmean, hrstd, lfhfratio):
 
 def delay_beats(T, delay):
     '''
-    Retard du pouls (temps de transit depuis le cœur) : renvoie (T2, shift).
-    T2 = T précédé d'assez de battements (de durée T[0]) pour couvrir `delay`.
-    Si on coupe les `shift` premières secondes de la courbe générée avec T2,
-    le battement k de T commence exactement à starts[k] + delay, et la courbe
-    est remplie dès t = 0 (pas de trou au début).
+    Pulse delay (transit time from the heart): returns (T2, shift).
+    T2 = T with enough beats before it (of length T[0]) to cover `delay`.
+    If the first `shift` seconds of the curve generated with T2 are cut,
+    beat k of T starts exactly at starts[k] + delay, and the curve
+    is filled from t = 0 (no gap at the start).
     '''
     T = np.asarray(T, dtype=float)
     n_before = int(np.ceil(delay / T[0]))
@@ -111,7 +111,7 @@ def delay_beats(T, delay):
 
 
 def local_min(x, i0, i1):
-    '''Premier minimum local de x dans [i0, i1), ou None s'il n'y en a pas'''
+    '''First local minimum of x in [i0, i1), or None if there is none'''
     i0 = max(i0, 1)
     i1 = min(i1, len(x) - 1)
     for i in range(i0, i1):
@@ -142,82 +142,82 @@ def abpsyn(sfabp=250,
            seed=None,
            T=None):
 
-    # vérifier que sfint est un multiple entier de sfabp (comme dans ecgsyn)
+    # check that sfint is an integer multiple of sfabp (like in ecgsyn)
     q = int(round(sfint / sfabp))
     if q * sfabp != sfint:
         print('sfint must be integer multiple of sfabp')
         return
 
     if seed is not None:
-        np.random.seed(seed)    # rrprocess utilise np.random
+        np.random.seed(seed)    # rrprocess uses np.random
     N = int(N)
-    dia = min(dia, sys - 5)     # la diastolique doit rester sous la systolique
+    dia = min(dia, sys - 5)     # the diastolic must stay below the systolic
 
-    # ---------- 1. Durée de chaque battement ----------
+    # ---------- 1. Length of each beat ----------
     if T is None:
         T = beat_durations(N, hrmean, hrstd, lfhfratio)
     else:
-        T = np.asarray(T, dtype=float)      # rythme partagé, fourni par l'appelant
+        T = np.asarray(T, dtype=float)      # shared rhythm, given by the caller
         N = len(T)
     starts = np.concatenate(([0.0], np.cumsum(T)[:-1]))
-    Ts = np.minimum(lvet * np.sqrt(T), 0.6 * T)       # durée de la systole
+    Ts = np.minimum(lvet * np.sqrt(T), 0.6 * T)       # length of the systole
 
-    # ---------- 2. Débit éjecté par le ventricule Q(t) ----------
+    # ---------- 2. Flow ejected by the ventricle Q(t) ----------
     dt = 1 / sfint
     n = int(np.floor(np.sum(T) * sfint))
     t = np.arange(n) * dt
     Q = np.zeros(n)
 
-    # exposant qui place le pic de sin(pi * x^a) en x = peakfrac
+    # exponent that puts the peak of sin(pi * x^a) at x = peakfrac
     a = np.log(0.5) / np.log(np.clip(peakfrac, 0.05, 0.95))
 
     for k in range(N):
         beat = (t >= starts[k]) & (t < starts[k] + T[k])
         tb = t[beat] - starts[k]
-        # volume d'éjection modulé par la respiration (origine de la PPV)
+        # stroke volume modulated by breathing (origin of the PPV)
         sv = 1 + (ppv / 200) * np.sin(2 * np.pi * fresp * starts[k])
 
         qk = np.zeros(len(tb))
         ej = tb < Ts[k]
-        qk[ej] = np.sin(np.pi * (tb[ej] / Ts[k]) ** a)                     # éjection
-        qk -= notch * 0.5 * np.exp(-0.5 * ((tb - Ts[k] - 0.015) / 0.012) ** 2)  # reflux bref -> incisure
+        qk[ej] = np.sin(np.pi * (tb[ej] / Ts[k]) ** a)                     # ejection
+        qk -= notch * 0.5 * np.exp(-0.5 * ((tb - Ts[k] - 0.015) / 0.012) ** 2)  # short backflow -> notch
         di = tb >= Ts[k]
-        qk[di] -= regurg * 0.4 * np.exp(-(tb[di] - Ts[k]) / 0.25)          # fuite aortique
+        qk[di] -= regurg * 0.4 * np.exp(-(tb[di] - Ts[k]) / 0.25)          # aortic leak
         Q[beat] = sv * qk
 
-    # ---------- 3. Windkessel à 3 éléments ----------
-    # C dPc/dt = Q - Pc/R, résolu exactement pas à pas par un filtre du 1er ordre :
+    # ---------- 3. 3-element Windkessel ----------
+    # C dPc/dt = Q - Pc/R, solved exactly step by step by a 1st order filter:
     # Pc[i] = alpha * Pc[i-1] + R * (1 - alpha) * Q[i]
     R = 1.0
     alpha = np.exp(-dt / tau)
     b_wk, a_wk = [R * (1 - alpha)], [1, -alpha]
-    # Valeur initiale en régime établi : on cherche Pc0 tel que le premier battement,
-    # s'il se répétait, finisse à la même valeur qu'au départ (pas de dérive au début).
-    # Système linéaire : Pc_fin = alpha^L * Pc0 + Pc_fin(départ à 0)  =>  Pc0 = Pc_fin(0) / (1 - alpha^L)
+    # Steady-state initial value: we look for Pc0 such that the first beat,
+    # if it were repeated, ends at the same value as at the start (no drift at the start).
+    # Linear system: Pc_end = alpha^L * Pc0 + Pc_end(start at 0)  =>  Pc0 = Pc_end(0) / (1 - alpha^L)
     L = int(T[0] * sfint)
     forced = signal.lfilter(b_wk, a_wk, Q[:L])[-1]
     Pc0 = forced / (1 - alpha ** L)
     Pc, _ = signal.lfilter(b_wk, a_wk, Q, zi=[alpha * Pc0])
     P = Pc + zc * Q
 
-    # ---------- 4. Mise à l'échelle vers sys / dia (comme ecgsyn le fait en mV) ----------
+    # ---------- 4. Scaling to sys / dia (like ecgsyn does in mV) ----------
     bidx = (starts * sfint).astype(int)
     bend = np.append(bidx[1:], n)
     pmax = np.median([P[i:j].max() for i, j in zip(bidx, bend)])
     pmin = np.median([P[i:j].min() for i, j in zip(bidx, bend)])
     P = dia + (P - pmin) * (sys - dia) / (pmax - pmin)
 
-    # ---------- 5. Réponse du capteur (système masse-ressort du 2e ordre) ----------
+    # ---------- 5. Sensor response (2nd order mass-spring system) ----------
     # H(s) = wn^2 / (s^2 + 2*zeta*wn*s + wn^2)
     wn = 2 * np.pi * fn
     bz, az = signal.bilinear([wn ** 2], [1, 2 * damping * wn, wn ** 2], fs=sfint)
     Pm, _ = signal.lfilter(bz, az, P, zi=signal.lfilter_zi(bz, az) * P[0])
 
-    # ---------- 6. Sous-échantillonnage vers sfabp ----------
+    # ---------- 6. Downsampling to sfabp ----------
     p = Pm[::q]
     m = len(p)
 
-    # ---------- 7. Repérage des points clés ----------
+    # ---------- 7. Finding the key points ----------
     imarks = -np.ones(m, dtype=int)
     for k in range(N):
         s = int(starts[k] * sfabp)
@@ -226,18 +226,18 @@ def abpsyn(sfabp=250,
         if e - s < 4:
             continue
 
-        # 0 : pied = minimum autour du début du battement
+        # 0: foot = minimum around the start of the beat
         i0 = max(s - int(0.05 * sfabp), 0)
         i1 = min(s + int(0.10 * sfabp), m)
         foot = i0 + int(np.argmin(p[i0:i1]))
         imarks[foot] = 0
 
-        # 1 : pic systolique = maximum pendant l'éjection
+        # 1: systolic peak = maximum during the ejection
         i1 = min(s + ts + int(0.03 * sfabp), m)
         peak = s + int(np.argmax(p[s:i1]))
         imarks[peak] = 1
 
-        # 2 et 3 : incisure (minimum local) puis onde dicrote (maximum qui suit)
+        # 2 and 3: notch (local minimum) then dicrotic wave (maximum that follows)
         if notch > 0:
             nt = local_min(p, s + ts - int(0.03 * sfabp), s + ts + int(0.08 * sfabp))
             if nt is not None:
@@ -246,7 +246,7 @@ def abpsyn(sfabp=250,
                 if j1 > nt + 1:
                     imarks[nt + int(np.argmax(p[nt:j1]))] = 3
 
-    # ---------- 8. Bruit de mesure uniforme (comme dans ecgsyn) ----------
+    # ---------- 8. Uniform measurement noise (like in ecgsyn) ----------
     eta = 2 * np.random.rand(m) - 1
     p = p + anoise * eta
 
@@ -259,8 +259,8 @@ MARK_LABELS = ["Diastolic (foot)", "Systolic peak", "Dicrotic notch", "Dicrotic 
 
 def monitor_readings(t, p, imarks):
     '''
-    Comme un moniteur : SYS/DIA (PAM), fréquence cardiaque et PPV.
-    Renvoie un dictionnaire de nombres (None si la valeur n'est pas mesurable).
+    Like a monitor: SYS/DIA (MAP), heart rate and PPV.
+    Returns a dictionary of numbers (None if the value can not be measured).
     '''
     t, p, imarks = np.asarray(t), np.asarray(p), np.asarray(imarks)
     feet = np.where(imarks == 0)[0]
@@ -271,11 +271,11 @@ def monitor_readings(t, p, imarks):
 
     readings["sys"] = float(np.mean(p[peaks]))
     readings["dia"] = float(np.mean(p[feet]))
-    # PAM = moyenne de la pression sur des battements complets
+    # MAP = mean of the pressure over complete beats
     readings["map"] = float(np.mean(p[feet[0]:feet[-1]]))
     readings["hr"] = float(60 / np.mean(np.diff(t[feet])))
 
-    # pression pulsée de chaque battement : pic - pied qui le précède
+    # pulse pressure of each beat: peak - foot before it
     pp = []
     for pk in peaks:
         before = feet[feet < pk]
@@ -288,7 +288,7 @@ def monitor_readings(t, p, imarks):
 
 
 def format_monitor(readings):
-    '''Texte affiché dans l'encadré noir façon moniteur'''
+    '''Text shown in the black monitor-like box'''
     r = readings
     if r["sys"] is None:
         return "ART   ---/---\n      (---)\nHR     -- /min\nPPV    -- %"
@@ -326,11 +326,11 @@ def main():
 
 
 def calc_N(hrmean, time_to_draw):
-    # quelques battements de plus pour remplir la fenêtre même si le cœur ralentit
+    # a few more beats to fill the window even if the heart slows down
     return max(int(np.ceil(hrmean / 60 * time_to_draw * 1.3)) + 2, 3)
 
 
-# Paramètres prédéfinis pour des situations cliniques courantes
+# Preset parameters for common clinical situations
 PRESETS = {
     "Normal": dict(hrmean=75, sys=120, dia=80, peakfrac=0.3, notch=0.6,
                    tau=1.5, regurg=0.0, ppv=5, damping=0.65, fn=20),
@@ -350,11 +350,11 @@ PRESETS = {
 
 
 # ======================================================================
-# Fonctions de génération et d'export, utilisables sans interface graphique
-# (appelées par l'interface matplotlib ci-dessous)
+# Generation and export functions, usable without a graphical interface
+# (called by the matplotlib interface below)
 # ======================================================================
 
-# Paramètres par défaut d'une simulation
+# Default parameters of a simulation
 DEFAULT_PARAMS = {
     "time_to_draw": 8,
     "sfabp": 250,
@@ -374,7 +374,7 @@ DEFAULT_PARAMS = {
     "seed": 0,
 }
 
-# Paramètres réglables : libellé et bornes (utilisés pour les curseurs matplotlib). Les 7 premiers = colonne de gauche.
+# Adjustable parameters: label and bounds (used for the matplotlib sliders). The first 7 = left column.
 PARAM_SPECS = {
     "time_to_draw": {"label": "Window (s)", "min": 2, "max": 30},
     "hrmean": {"label": "Heart rate (BPM)", "min": 30, "max": 180},
@@ -397,8 +397,8 @@ INT_PARAMS = {"sfabp", "seed"}
 
 def check_params(params=None):
     '''
-    Complète les paramètres donnés avec les valeurs par défaut et les vérifie.
-    Lève ValueError si un paramètre est inconnu ou hors bornes.
+    Completes the given parameters with the default values and checks them.
+    Raises ValueError if a parameter is unknown or out of bounds.
     '''
     p = dict(DEFAULT_PARAMS)
     for name, value in (params or {}).items():
@@ -418,24 +418,24 @@ def check_params(params=None):
 
 def generate_abp(params=None, duration=None, T=None, delay=0.0):
     '''
-    Fonction principale : paramètres -> données de pression artérielle.
+    Main function: parameters -> arterial pressure data.
 
-    params : dictionnaire (partiel ou complet) de paramètres, voir DEFAULT_PARAMS.
-    duration : durée générée (s) ; par défaut time_to_draw (utilisé par l'export en flux).
-    T : durées des battements (s) partagées avec les autres courbes ; None = tirées ici.
-    delay : retard (s) du pouls radial après le pic R de l'ECG ; 0 = pas de retard.
-    Renvoie un dictionnaire directement sérialisable en JSON :
+    params : dictionary (partial or complete) of parameters, see DEFAULT_PARAMS.
+    duration : length generated (s); time_to_draw by default (used by the stream export).
+    T : beat durations (s) shared with the other curves; None = drawn here.
+    delay : delay (s) of the radial pulse after the R peak of the ECG; 0 = no delay.
+    Returns a dictionary that can be saved directly as JSON:
         signal      : "abp"
-        params      : paramètres complets utilisés
-        readings    : valeurs lues comme sur un moniteur (sys, dia, map, hr, ppv)
-        t           : temps (s)
-        p           : pression (mmHg)
-        marks       : marqueur de chaque échantillon (-1, 0, 1, 2, 3)
-        mark_labels : nom des marqueurs 0..3
+        params      : complete parameters used
+        readings    : values read like on a monitor (sys, dia, map, hr, ppv)
+        t           : time (s)
+        p           : pressure (mmHg)
+        marks       : marker of each sample (-1, 0, 1, 2, 3)
+        mark_labels : names of the markers 0..3
     '''
     prm = check_params(params)
     span = prm["time_to_draw"] if duration is None else duration
-    # Retard du pouls : battements ajoutés avant t = 0, puis début coupé (shift secondes)
+    # Pulse delay: beats added before t = 0, then the start is cut (shift seconds)
     shift = 0.0
     if delay > 0:
         if T is None:
@@ -461,11 +461,11 @@ def generate_abp(params=None, duration=None, T=None, delay=0.0):
         seed=prm["seed"],
         T=T,
     )
-    cut = int(round(shift * prm["sfabp"]))     # 0 sans retard
+    cut = int(round(shift * prm["sfabp"]))     # 0 without delay
     p, marks = p[cut:], marks[cut:]
     t = np.arange(len(p)) / prm["sfabp"]
 
-    # On ne garde que la fenêtre demandée
+    # Keep only the requested window
     keep = t <= span
     t, p, marks = t[keep], p[keep], marks[keep]
 
@@ -480,14 +480,14 @@ def generate_abp(params=None, duration=None, T=None, delay=0.0):
     }
 
 
-# Limites d'alarme (valeurs par défaut usuelles d'un moniteur, adulte)
+# Alarm limits (usual default values of a monitor, adult)
 SYS_LOW, SYS_HIGH = 90, 160      # mmHg
-MAP_LOW = 65                     # mmHg (objectif minimal de perfusion des organes)
+MAP_LOW = 65                     # mmHg (minimal target for organ perfusion)
 HR_LOW, HR_HIGH = 50, 120        # /min
 
 
 def abp_alarm(r):
-    '''Raisons d'alarme séparées par "; ", None si pas d'alarme'''
+    '''Alarm reasons separated by "; ", None if no alarm'''
     alarms = []
     if r.get("sys") is not None and r["sys"] < SYS_LOW:
         alarms.append(f"SYS low (<{SYS_LOW})")
@@ -503,10 +503,10 @@ def abp_alarm(r):
 
 
 def stream_readings(t, p, marks):
-    '''Lectures exportées : celles du moniteur + pression pulsée + alarme'''
+    '''Exported readings: the monitor ones + pulse pressure + alarm'''
     r = measured_only(monitor_readings(t, p, marks))
     if "sys" not in r:
-        return {}                                 # pas encore assez de battements
+        return {}                                 # not enough beats yet
     r["pp"] = r["sys"] - r["dia"]
     r["alarm"] = abp_alarm(r)
     return r
@@ -514,12 +514,12 @@ def stream_readings(t, p, marks):
 
 def stream_chunk(params, duration, k):
     '''
-    Morceau de courbe pour l'export en flux (voir stream_export.py) :
-    `duration` secondes générées avec la graine seed + k.
-    Colonnes : value = pression (mmHg) ; lectures du moniteur, mises à jour à chaque
-    pied de battement, mesurées sur les 10 dernières secondes :
-        sys, dia, map (mmHg), pp = pression pulsée sys - dia (mmHg), hr (/min),
-        ppv = variation respiratoire de la pression pulsée (%), alarm (texte ou None)
+    Piece of curve for the stream export (see stream_export.py):
+    `duration` seconds generated with the seed seed + k.
+    Columns: value = pressure (mmHg); monitor readings, updated at each
+    beat foot, measured on the last 10 seconds:
+        sys, dia, map (mmHg), pp = pulse pressure sys - dia (mmHg), hr (/min),
+        ppv = respiratory variation of the pulse pressure (%), alarm (text or None)
     '''
     p = dict(params)
     p["seed"] = int(p.get("seed", 0)) + k
@@ -534,14 +534,14 @@ def stream_chunk(params, duration, k):
 
 
 # ======================================================================
-# Interface interactive matplotlib
+# Interactive matplotlib interface
 # ======================================================================
 
 def interactive_abp(fig=None):
     '''
-    Interface interactive complète.
-    fig : figure matplotlib où dessiner l'interface (utilisé par monitor.py) ;
-          None = ouvre sa propre fenêtre (plt.show()).
+    Full interactive interface.
+    fig : matplotlib figure where the interface is drawn (used by monitor.py);
+          None = opens its own window (plt.show()).
     '''
 
     from matplotlib.widgets import Slider, Button, RadioButtons
@@ -551,8 +551,8 @@ def interactive_abp(fig=None):
     # ----------------------------------
 
     params = dict(DEFAULT_PARAMS)
-    state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
-             "data": None}    # dernières données générées (pour l'affichage moniteur)
+    state = {"busy": False,   # pauses the refresh during a grouped change
+             "data": None}    # last data generated (for the monitor display)
 
     def generate():
         data = generate_abp(params)
@@ -587,7 +587,7 @@ def interactive_abp(fig=None):
                                   s=25, zorder=5, label=MARK_LABELS[i]))
     ax.legend(loc="upper right", ncol=4, fontsize=9)
 
-    # Affichage façon moniteur (rouge = pression artérielle, comme en réanimation)
+    # Monitor-like display (red = arterial pressure, like in intensive care)
     monitor = fig.text(
         0.81, 0.73, "", fontsize=15, family="monospace",
         color="#FF4C4C", fontweight="bold",
@@ -623,7 +623,7 @@ def interactive_abp(fig=None):
     # ----------------------------------
 
     def redraw():
-        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
+        exporter.invalidate()   # the stream export follows the new parameters
         try:
             t, p, marks = generate()
             line.set_data(t, p)
@@ -692,12 +692,12 @@ def interactive_abp(fig=None):
 
     new_button.on_clicked(new_beats)
 
-    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
+    # Stream export: the .jsonl file grows in real time until "Stop export" is clicked
     exporter = StreamExporter("pression_arterielle", lambda duration, k: stream_chunk(params, duration, k))
     export_button = add_stream_button(fig, exporter, [0.69, 0.04, 0.11, 0.05], (0.08, 0.055))
 
     # ----------------------------------
-    # Afficher / cacher les points de contrôle des courbes
+    # Show / hide the control points of the curves
     # ----------------------------------
 
     points_button = Button(fig.add_axes([0.57, 0.04, 0.11, 0.05]), "Hide points")
@@ -706,7 +706,7 @@ def interactive_abp(fig=None):
         visible = not markers[0].get_visible()
         for m in markers:
             m.set_visible(visible)
-        ax.get_legend().set_visible(visible)   # la légende ne décrit que les points
+        ax.get_legend().set_visible(visible)   # the legend only describes the points
         points_button.label.set_text("Hide points" if visible else "Show points")
         fig.canvas.draw_idle()
 
@@ -716,7 +716,7 @@ def interactive_abp(fig=None):
     if standalone:
         plt.show()
     else:
-        fig.widgets_refs = dict(locals())   # garde les curseurs et boutons en vie (voir monitor.py)
+        fig.widgets_refs = dict(locals())   # keeps the sliders and buttons alive (see monitor.py)
 
 
 if __name__ == "__main__":
