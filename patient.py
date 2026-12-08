@@ -3,18 +3,147 @@
 import numpy as np
 from spo2 import beat_durations
 
+import history_management
+
+"""
 
 
+# default parameters of ABP simulation
+DEFAULT_PARAMS = {
+    "time_to_draw": 8,
+    "sfabp": 250,
+    "hrmean": 75,
+    "hrstd": 1.0,
+    "sys": 120,
+    "dia": 80,
+    "ppv": 5,
+    "peakfrac": 0.3,
+    "notch": 0.6,
+    "tau": 1.5,
+    "regurg": 0.0,
+    "damping": 0.65,
+    "fn": 20,
+    #"rr_resp": 12,
+    "anoise": 0.0,
+    "ABP_DELAY" = 0.18 
+    #"seed": 0,
+}
+
+# default parameters of SPO2 simulation
+DEFAULT_PARAMS = {
+    "time_to_draw": 10,
+    "sfppg": 125,
+    "hrmean": 75,
+    "hrstd": 1.0,
+    "sao2": 98,
+    "pi": 3.0,
+    "pvi": 5,
+    "rr_resp": 12,
+    "reflect": 0.5,
+    "cohb": 0,
+    "motion": 0.0,
+    "anoise": 0.0,
+    "desat": 0,
+    "desat_t": 40,
+    "desat_dur": 40,
+    "SPO2_DELAY" :0.25
+    "seed": 0,
+}
+"""
+
+HEALTHY_WAVES = [
+    ("P", -70, 1.2, 0.25),
+    ("Q", -15, -5.0, 0.10),
+    ("R", 0, 30.0, 0.10),
+    ("S", 15, -7.5, 0.10),
+    ("T", 100, 0.75, 0.40),
+]
+"""
+# Paramètres par défaut d'une simulation
+# (wave_P ... wave_T = amplitudes ai des ondes P, Q, R, S, T ; wave_ST, wave_U = ondes en plus,
+#  0 = absentes ; fwave = ondes f de la fibrillation auriculaire (mV) ;
+#  vf = amplitude (mV) de la fibrillation ventriculaire, 0 = pas de fibrillation ventriculaire)
+DEFAULT_PARAMS = {
+    "time_to_draw": 2,
+    "anoise": 0.0,
+    "hrmean": 100,
+    "hrstd": 1.0,
+    "lfhfratio": 0.6,
+    "sfecg": 256,
+    "sfint": 512,
+
+    "fwave": 0.0,
+    "vf": 0.0,
+    "seed": 0,
+}"""
 
 #The values of this dictionnary are the base value of a patient, they will automatically set when reset.
 PATIENT = {
-    "hrmean" : 75,          #Cardiac frequence (bpm)
-    "hrstd" : 1,            #CF variability (bpm)
-    "rr_resp" : 13,         #respiratory rate
-    "ieratio" : 2,          #BreathIn/BreathOut ratio
-    "time_to_draw" : 10,    #Displayed window of time (s)
-    "seed" : 0,             #Random seed.
+    # General simulation settings
+    "time_to_draw": 10,
+    "seed": 0,
+
+    # Cardiovascular parameters
+    "hrmean": 75,
+    "hrstd": 1,
+    "sys": 120,
+    "dia": 80,
+    "ppv": 5,
+
+    # Respiratory parameters
+    "rr_resp": 13,
+    "ieratio": 2,
+    "etco2": 38,
+    "etco2std": 0.5,
+    "fico2": 0,
+
+    # Oxygenation parameters
+    "sao2": 98,
+    "cohb": 0,
+    "SPO2_DELAY": 0.25, # Pulse transit time: delay (s) between the R wave of the ECG and the start of the pulse wave.
+
+    # Peripheral perfusion parameters
+    "pi": 3.0,
+    "pvi": 5,
+
+    # ECG morphology
+    "ti": [w[1] for w in HEALTHY_WAVES],
+    "ai": [w[2] for w in HEALTHY_WAVES],
+    "bi": [w[3] for w in HEALTHY_WAVES],
+    "sfecg": 256,
+    "sfint": 512,
+    "fwave": 0.0,
+    "rrjitter": 0.0,
+    "kind": "classic",
+    "lfhfratio": 0.6,
+    "anoise": 0.0,
+
+    # Arterial pressure morphology
+    "peakfrac": 0.3,
+    "notch": 0.6,
+    "tau": 1.5,
+    "regurg": 0.0,
+    "damping": 0.65,
+    "fn": 20,
+    "ABP_DELAY": 0.18,        #radial artery (wrist)  # The pulse needs time to travel from the heart to the sensor.
+    
+
+    # Capnography morphology
+    "risetime": 0.15,
+    "slope": 1.0,
+
+    # Pulse oximetry parameters
+    "reflect": 0.5,
+    "motion": 0.0,
+
+    # Desaturation
+    "desat": 0,
+    "desat_t": 40,
+    "desat_dur": 40,
 }
+
+Patient_history = history_management.PatientHistory(PATIENT) #initial patient 
+
 
 SCENARIOS = {
     "Normal": {},
@@ -71,34 +200,33 @@ CATEGORIES = {
 }
 
 def get_scenario(sickness):
-    values = dict(PATIENT)
-    values.update(SCENARIOS[sickness])
-    return values
-
-
-# Pulse transit time: delay (s) between the R wave of the ECG and the start of the pulse wave.
-# The pulse needs time to travel from the heart to the sensor.
-ABP_DELAY = 0.18        #radial artery (wrist)
-SPO2_DELAY = 0.25       #finger
+    """
+    Updates automatically and returns all patient values
+    """
+    values = Patient_history.patient
+    Patient_history.update(SCENARIOS[sickness], "Update to a " + sickness + " senario")
+    return Patient_history.patient
 
 
 #   Returns a dictionnary with only the parameters required by the module. 
 #   values : another patient dictionnary (for example a modified copy of PATIENT), PATIENT by default.
 def get_parameters_for(module, values=None):
     if values is None:
-        values = PATIENT
+        values = Patient_history.patient
     parameters = {}
     for key,value in values.items():
-        if key in module.DEFAULT_PARAMS : 
+        if key in module.DEFAULT_PARAMS :
             parameters[key]=value
     return parameters
 
-
+def update_parameters_history(values) :
+    Patient_history.update(values)
+    
 # Returns the durations (in seconds) of heart beats for our patient 
 # values : another patient dictionnary, PATIENT by default.
 def get_beat_durations(values=None):
     if values is None:
-        values = PATIENT
+        values = Patient_history.patient
     np.random.seed(values["seed"])
     n_beats = int(np.ceil(values["hrmean"]/60*values["time_to_draw"]*1.3))+2
     durations = beat_durations(n_beats,values["hrmean"],values["hrstd"],0.6)

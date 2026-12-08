@@ -3,8 +3,10 @@ import numpy as np
 from scipy.fft import ifft
 from scipy import signal
 import scipy.integrate as integrate
+import sys
 
 from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk
+import patient
 
 J = 1j
 
@@ -30,6 +32,26 @@ HEALTHY_WAVES = [
     ("S", 15, -7.5, 0.10),
     ("T", 100, 0.75, 0.40),
 ]
+# Paramètres par défaut d'une simulation
+# (wave_P ... wave_T = amplitudes ai des ondes P, Q, R, S, T ; wave_ST, wave_U = ondes en plus,
+#  0 = absentes ; fwave = ondes f de la fibrillation auriculaire (mV) ;
+#  vf = amplitude (mV) de la fibrillation ventriculaire, 0 = pas de fibrillation ventriculaire)
+DEFAULT_PARAMS = {
+    "time_to_draw": 2,
+    "anoise": 0.0,
+    "hrmean": 100,
+    "hrstd": 1.0,
+    "lfhfratio": 0.6,
+    "sfecg": 256,
+    "sfint": 512,
+    "rrjitter": 0.0,
+    "ti": [w[1] for w in HEALTHY_WAVES],
+    "ai": [w[2] for w in HEALTHY_WAVES],
+    "bi": [w[3] for w in HEALTHY_WAVES],
+    "fwave": 0.0,
+    "kind": "classic",
+    "seed": 0,
+}
 
 # Valeurs par défaut d'un preset (= cœur sain) ; chaque preset ne liste que ses écarts
 PRESET_BASE = dict(kind="sinus", hrmean=70, hrstd=1.0, lfhfratio=0.6,
@@ -650,29 +672,7 @@ EXTRA_WAVES = {
     "U": (172, 0.25),   # onde U après l'onde T (AVC, hypokaliémie)
 }
 
-# Paramètres par défaut d'une simulation
-# (wave_P ... wave_T = amplitudes ai des ondes P, Q, R, S, T ; wave_ST, wave_U = ondes en plus,
-#  0 = absentes ; fwave = ondes f de la fibrillation auriculaire (mV) ;
-#  vf = amplitude (mV) de la fibrillation ventriculaire, 0 = pas de fibrillation ventriculaire)
-DEFAULT_PARAMS = {
-    "time_to_draw": 2,
-    "anoise": 0.0,
-    "hrmean": 100,
-    "hrstd": 1.0,
-    "lfhfratio": 0.6,
-    "sfecg": 256,
-    "sfint": 512,
-    "wave_P": 1.2,
-    "wave_Q": -5,
-    "wave_R": 30,
-    "wave_S": -7.5,
-    "wave_T": 0.75,
-    "wave_ST": 0.0,
-    "wave_U": 0.0,
-    "fwave": 0.0,
-    "vf": 0.0,
-    "seed": 0,
-}
+
 
 # Paramètres réglables : libellé et bornes
 PARAM_SPECS = {
@@ -821,6 +821,9 @@ def ecg_stream_chunk(params, waves, duration):
     mark = nom de l'onde (P, Q, R, S, T, ST, U...) au sommet de chaque onde.
     '''
     p = params
+    ti = params["ti"]
+    bi = params["bi"]
+    ai = params["ai"]
     names = [w[0] for w in waves]
     sfecg = int(p["sfecg"])
     if p["kind"] == "vf":
@@ -872,23 +875,13 @@ def interactive_ecg(fig=None):
 
     MAX_PEAKS = 8
 
-    params = {
-        "time_to_draw": 5,
-        "anoise": 0.0,
-        "hrmean": 70,
-        "hrstd": 1.0,
-        "lfhfratio": 0.6,
-        "rrjitter": 0.0,
-        "fwave": 0.0,
-        "kind": "sinus",
-        "sfecg": 256,
-        "sfint": 512
-    }
+    params = patient.get_parameters_for(sys.modules[__name__])
+    ti = params["ti"]
+    bi = params["bi"]
+    ai = params["ai"]
 
     # Each wave is independently configurable (rempli par le preset au démarrage)
-    ti = [w[1] for w in HEALTHY_WAVES]
-    ai = [w[2] for w in HEALTHY_WAVES]
-    bi = [w[3] for w in HEALTHY_WAVES]
+
     wave_names = list(DEFAULT_WAVE_NAMES)
 
     peak_colors = [
@@ -935,9 +928,9 @@ def interactive_ecg(fig=None):
                 hrstd=params["hrstd"],
                 lfhfratio=params["lfhfratio"],
                 sfint=params["sfint"],
-                ti=ti.copy(),
-                ai=ai.copy(),
-                bi=bi.copy(),
+                ti=params["ti"],
+                ai=params["ai"],
+                bi=params["bi"],
                 rrjitter=params["rrjitter"],
                 fwave=params["fwave"]
             )
@@ -1209,6 +1202,9 @@ def interactive_ecg(fig=None):
             # Global parameters
             for name, slider in global_sliders.items():
                 params[name] = slider.val
+            # update history
+            if not any(s.drag_active for name, s in global_sliders.values()):
+                patient.update_parameters_history(params)
 
             # Wave parameters
             for i in range(len(ti)):
@@ -1483,6 +1479,8 @@ def interactive_ecg(fig=None):
 
         # revient sur le preset « Healthy heart » (durée de la fenêtre incluse)
         global_sliders["time_to_draw"].set_val(5)
+        params.update(patient.PATIENT)
+        patient.update_parameters_history(params, "Reset")
         radio.set_active(0)
 
     reset_button.on_clicked(reset)

@@ -52,9 +52,9 @@ def generate_all(values):
     data = {
         "ecg": ecg.generate_ecg(patient.get_parameters_for(ecg, values), T=T),
         "abp": pression_arterielle.generate_abp(patient.get_parameters_for(pression_arterielle, values),
-                                                T=T, delay=patient.ABP_DELAY),
+                                                T=T),
         "spo2": spo2.generate_spo2(patient.get_parameters_for(spo2, values),
-                                   T=T, delay=patient.SPO2_DELAY),
+                                   T=T),
         "capno": capnography.generate_capno(patient.get_parameters_for(capnography, values)),
     }
     # Ventricular fibrillation: the heart does not pump any more -> no pressure wave and no pulse
@@ -108,9 +108,9 @@ def panel_texts(data):
 
 # fig : matplotlib figure where the monitor is drawn (used by monitor.py);
 #       None = opens its own window (plt.show()).
-def interactive_monitor(fig=None):
+def interactive_monitor(fig=None, values=patient.Patient_history.patient):
 
-    values = dict(patient.PATIENT)      # copy: PATIENT itself is never modified
+    #values = dict(patient.PATIENT)      # copy: PATIENT itself is never modified
     state = {"dirty": False}            # True when a slider moved but the curves are not updated yet
 
     # ----------------------------------
@@ -205,8 +205,10 @@ def interactive_monitor(fig=None):
         for key, slider in sliders.items():
             values[key] = slider.val
         state["dirty"] = True
+        
         # keyboard or programmatic change: update now; mouse drag: wait for the release
         if not any(s.drag_active for s in sliders.values()):
+            patient.update_parameters_history(values)
             redraw()
 
     def on_release(event):
@@ -230,6 +232,7 @@ def interactive_monitor(fig=None):
             slider.eventson = True
         values.clear()
         values.update(patient.PATIENT)
+        patient.update_parameters_history(values, "Reset") #update history
         check_only(normal)              # the scenario list goes back to "Normal"
         redraw()
 
@@ -239,6 +242,7 @@ def interactive_monitor(fig=None):
 
     def new_beats(event):
         values["seed"] += 1
+        patient.update_parameters_history(values, "New_breats ie new seed")
         redraw()
 
     new_button.on_clicked(new_beats)
@@ -310,6 +314,7 @@ def interactive_monitor(fig=None):
         window = values["time_to_draw"]          # keep the window chosen by the user
         values.clear()
         values.update(patient.get_scenario(name))
+
         values["time_to_draw"] = window
         for key, slider in sliders.items():
             slider.eventson = False               # move the sliders without updating each time

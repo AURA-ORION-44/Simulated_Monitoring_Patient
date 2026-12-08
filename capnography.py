@@ -2,9 +2,10 @@ import math
 
 import numpy as np
 import matplotlib.pyplot as plt
+import sys
 
 from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
-
+import patient
 '''
 Implémentation de capnosyn —— capnogramme synthétique (courbe de CO2 expiré)
 Écrit sur le modèle de ecgsyn :
@@ -356,7 +357,7 @@ def interactive_capno(fig=None):
     # Initial parameters
     # ----------------------------------
 
-    params = dict(DEFAULT_PARAMS)
+    params = patient.get_parameters_for(sys.modules[__name__])
     state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
              "data": None}    # dernières données générées (pour l'affichage moniteur)
 
@@ -451,6 +452,10 @@ def interactive_capno(fig=None):
             return
         for name in sliders:
             params[name] = sliders[name].val
+
+        if not any(s.drag_active for s in sliders.values()):
+            patient.update_parameters_history(params)
+        
         redraw()
 
     for slider in sliders.values():
@@ -461,6 +466,7 @@ def interactive_capno(fig=None):
         for name, v in values.items():
             sliders[name].set_val(v)
         state["busy"] = False
+        patient.update_parameters_history(params, "Using Preset")
         update(None)
 
     # ----------------------------------
@@ -486,6 +492,8 @@ def interactive_capno(fig=None):
         for s in sliders.values():
             s.reset()
         state["busy"] = False
+        params.update(patient.PATIENT)
+        patient.update_parameters_history(params, "Reset")
         update(None)
 
     reset_button.on_clicked(reset)

@@ -3,9 +3,11 @@ import math
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy import signal
+import sys
 
 from ecg import rrprocess   # même processus RR que l'ECG (variabilité de la fréquence cardiaque)
 from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
+import patient
 
 r'''
 Implémentation de spo2syn —— oxymètre de pouls synthétique
@@ -436,7 +438,7 @@ def check_params(params=None):
     return p
 
 
-def generate_spo2(params=None, duration=None, T=None, delay=0.0):
+def generate_spo2(params=None, duration=None, T=None):
     '''
     Fonction principale : paramètres -> données d'oxymétrie de pouls.
 
@@ -464,6 +466,7 @@ def generate_spo2(params=None, duration=None, T=None, delay=0.0):
         span = max(span, prm["desat_t"] + prm["desat_dur"] / 2)
     # Retard du pouls : battements ajoutés avant t = 0, puis début coupé (shift secondes)
     shift = 0.0
+    delay = params["SPO2_DELAY"]
     if delay > 0:
         if T is None:
             np.random.seed(prm["seed"])
@@ -569,7 +572,7 @@ def stream_chunk(params, duration, k):
 # Interface interactive matplotlib
 # ======================================================================
 
-def interactive_spo2(fig=None):
+def interactive_spo2(fig=None, ):
     '''
     Interface interactive complète.
     fig : figure matplotlib où dessiner l'interface (utilisé par monitor.py) ;
@@ -582,7 +585,7 @@ def interactive_spo2(fig=None):
     # Initial parameters
     # ----------------------------------
 
-    params = dict(DEFAULT_PARAMS)
+    params = patient.get_parameters_for(sys.modules[__name__])
     state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
              "data": None}    # dernières données générées (pour l'affichage moniteur)
 
@@ -700,6 +703,10 @@ def interactive_spo2(fig=None):
             return
         for name in sliders:
             params[name] = sliders[name].val
+
+        if not any(s.drag_active for s in sliders.values()):
+            patient.update_parameters_history(values)
+        
         redraw()
 
     for slider in sliders.values():
@@ -735,6 +742,8 @@ def interactive_spo2(fig=None):
         for s in sliders.values():
             s.reset()
         state["busy"] = False
+        params.update(patient.PATIENT)
+        patient.update_parameters_history(params, "Reset")
         update(None)
 
     reset_button.on_clicked(reset)

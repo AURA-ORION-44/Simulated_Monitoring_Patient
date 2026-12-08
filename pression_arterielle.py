@@ -3,10 +3,11 @@ import math
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy import signal
+import sys
 
 from ecg import rrprocess   # même processus RR que l'ECG (variabilité de la fréquence cardiaque)
 from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
-
+import patient
 r'''
 Implémentation de abpsyn —— courbe de pression artérielle invasive synthétique
 (ABP, « arterial blood pressure », comme celle d'un cathéter artériel radial en réanimation)
@@ -371,6 +372,7 @@ DEFAULT_PARAMS = {
     "fn": 20,
     "rr_resp": 12,
     "anoise": 0.0,
+    "ABP_DELAY": 0.18, 
     "seed": 0,
 }
 
@@ -416,7 +418,7 @@ def check_params(params=None):
     return p
 
 
-def generate_abp(params=None, duration=None, T=None, delay=0.0):
+def generate_abp(params=None, duration=None, T=None):
     '''
     Fonction principale : paramètres -> données de pression artérielle.
 
@@ -437,6 +439,7 @@ def generate_abp(params=None, duration=None, T=None, delay=0.0):
     span = prm["time_to_draw"] if duration is None else duration
     # Retard du pouls : battements ajoutés avant t = 0, puis début coupé (shift secondes)
     shift = 0.0
+    delay = params["ABP_DELAY"]
     if delay > 0:
         if T is None:
             np.random.seed(prm["seed"])
@@ -550,7 +553,7 @@ def interactive_abp(fig=None):
     # Initial parameters
     # ----------------------------------
 
-    params = dict(DEFAULT_PARAMS)
+    params = patient.get_parameters_for(sys.modules[__name__])
     state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
              "data": None}    # dernières données générées (pour l'affichage moniteur)
 
