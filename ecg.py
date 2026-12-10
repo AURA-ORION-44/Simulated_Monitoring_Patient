@@ -699,7 +699,7 @@ def check_params(params=None):
     for name, value in (params or {}).items():
         if name not in DEFAULT_PARAMS:
             raise ValueError(f"Paramètre inconnu : {name}")
-        print (name, ":", value)
+        #print (name, ":", value)
         #value = int(value) if name in INT_PARAMS else float(value)
         spec = PARAM_SPECS.get(name)
         if spec and not spec["min"] <= value <= spec["max"]:
@@ -1187,78 +1187,72 @@ def interactive_ecg(fig=None):
 
         updating = True
 
-        try:
 
-            # Global parameters
-            for name, slider in global_sliders.items():
-                params[name] = slider.val
-            # update history
-            if not any(s.drag_active for s in global_sliders.values()):
-                patient.update_parameters_history(params)
+        # Global parameters
+        for name, slider in global_sliders.items():
+            params[name] = slider.val
+        # update history
+        if not any(s.drag_active for s in global_sliders.values()):
+            patient.update_parameters_history(params)
 
-            # Wave parameters
-            for i in range(len(ti)):
+        # Wave parameters
+        for i in range(len(ti)):
 
-                ti[i] = peak_sliders[i]["ti"].val
-                ai[i] = peak_sliders[i]["ai"].val
-                bi[i] = peak_sliders[i]["bi"].val
+            ti[i] = peak_sliders[i]["ti"].val
+            ai[i] = peak_sliders[i]["ai"].val
+            bi[i] = peak_sliders[i]["bi"].val
 
-            exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
+        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
 
-            # Generate new ECG
-            t_new, s_new, peaks_new = generate()
+        # Generate new ECG
+        t_new, s_new, peaks_new = generate()
 
-            line.set_data(t_new, s_new)
+        line.set_data(t_new, s_new)
 
-            # Update peak markers
-            for i in range(MAX_PEAKS):
+        # Update peak markers
+        for i in range(MAX_PEAKS):
 
-                if i < len(ti):
+            if i < len(ti):
 
-                    indices = np.where(peaks_new == i)[0]
+                indices = np.where(peaks_new == i)[0]
 
-                    offsets = np.column_stack((
-                        t_new[indices],
-                        s_new[indices]
-                    ))
+                offsets = np.column_stack((
+                    t_new[indices],
+                    s_new[indices]
+                ))
 
-                    markers[i].set_offsets(offsets)
+                markers[i].set_offsets(offsets)
 
-                else:
+            else:
 
-                    markers[i].set_offsets(
-                        np.empty((0, 2))
-                    )
+                markers[i].set_offsets(
+                    np.empty((0, 2))
+                )
 
-            ax.set_xlim(
-                0,
-                params["time_to_draw"]
-            )
+        ax.set_xlim(
+            0,
+            params["time_to_draw"]
+        )
 
-            ax.set_ylim(
-                min(-1, np.min(s_new) - 0.2),
-                max(2, np.max(s_new) + 0.2)
-            )
+        ax.set_ylim(
+            min(-1, np.min(s_new) - 0.2),
+            max(2, np.max(s_new) + 0.2)
+        )
 
-            # Moniteur en direct : recalculé à chaque changement de curseur ou de preset
-            readings = ecg_readings(t_new, s_new, peaks_new, params["time_to_draw"],
-                                    wave_names[:len(ti)], params["kind"])
-            color = STATUS_COLORS[readings["level"]]
-            monitor.set_text(format_readings(readings))
-            monitor.set_color(STATUS_COLORS["critical"] if params["kind"] == "vf" else
-                              STATUS_COLORS["ok"])
-            status.set_text(format_status(readings))
-            status.set_color(color)
-            status.get_bbox_patch().set_edgecolor(color)
+        # Moniteur en direct : recalculé à chaque changement de curseur ou de preset
+        readings = ecg_readings(t_new, s_new, peaks_new, params["time_to_draw"],
+                                wave_names[:len(ti)], params["kind"])
+        color = STATUS_COLORS[readings["level"]]
+        monitor.set_text(format_readings(readings))
+        monitor.set_color(STATUS_COLORS["critical"] if params["kind"] == "vf" else
+                            STATUS_COLORS["ok"])
+        status.set_text(format_status(readings))
+        status.set_color(color)
+        status.get_bbox_patch().set_edgecolor(color)
 
-            fig.canvas.draw_idle()
+        fig.canvas.draw_idle()
 
-        except Exception as e:
-
-            print("ECG generation error:", e)
-
-        finally:
-            updating = False
+        updating = False
 
     # ==========================================
     # CONNECT SLIDERS
