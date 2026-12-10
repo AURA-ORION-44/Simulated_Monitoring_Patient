@@ -1203,7 +1203,7 @@ def interactive_ecg(fig=None):
             for name, slider in global_sliders.items():
                 params[name] = slider.val
             # update history
-            if not any(s.drag_active for name, s in global_sliders.values()):
+            if not any(s.drag_active for s in global_sliders.values()):
                 patient.update_parameters_history(params)
 
             # Wave parameters
@@ -1478,7 +1478,6 @@ def interactive_ecg(fig=None):
     def reset(event):
 
         # revient sur le preset « Healthy heart » (durée de la fenêtre incluse)
-        global_sliders["time_to_draw"].set_val(5)
         params.update(patient.PATIENT)
         patient.update_parameters_history(params, "Reset")
         radio.set_active(0)

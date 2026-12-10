@@ -49,6 +49,7 @@ SLIDERS = {
 # the pressure and the pleth come a little after the R wave (pulse transit time).
 def generate_all(values):
     T = patient.get_beat_durations(values)
+    print("is okay")
     data = {
         "ecg": ecg.generate_ecg(patient.get_parameters_for(ecg, values), T=T),
         "abp": pression_arterielle.generate_abp(patient.get_parameters_for(pression_arterielle, values),
@@ -110,7 +111,7 @@ def panel_texts(data):
 #       None = opens its own window (plt.show()).
 def interactive_monitor(fig=None, values=patient.Patient_history.patient):
 
-    #values = dict(patient.PATIENT)      # copy: PATIENT itself is never modified
+    #values = patient.Patient_history.patient
     state = {"dirty": False}            # True when a slider moved but the curves are not updated yet
 
     # ----------------------------------

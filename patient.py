@@ -92,6 +92,7 @@ PATIENT = {
 
     # Respiratory parameters
     "rr_resp": 13,
+    "rrstd": 1.0,
     "ieratio": 2,
     "etco2": 38,
     "etco2std": 0.5,

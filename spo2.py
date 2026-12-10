@@ -395,6 +395,7 @@ DEFAULT_PARAMS = {
     "desat": 0,
     "desat_t": 40,
     "desat_dur": 40,
+    "SPO2_DELAY": 0.25, # Pulse transit time: delay (s) between the R wave of the ECG and the start of the pulse wave.
     "seed": 0,
 }
 

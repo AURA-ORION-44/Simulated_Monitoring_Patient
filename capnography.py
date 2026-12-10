@@ -410,6 +410,7 @@ def interactive_capno(fig=None):
 
     def create_slider(name, label, position, minimum, maximum):
         slider_ax = fig.add_axes(position)
+        print(name)
         sliders[name] = Slider(slider_ax, label, minimum, maximum,
                                valinit=params[name])
 

@@ -105,7 +105,7 @@ def main():
     except tk.TclError:
         pass
     monitor = Monitor(root)
-    monitor.show("ECG")
+    monitor.show("Scope")
     root.mainloop()
 
 
