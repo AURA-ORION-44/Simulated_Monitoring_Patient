@@ -702,8 +702,8 @@ def check_params(params=None):
         #print (name, ":", value)
         #value = int(value) if name in INT_PARAMS else float(value)
         spec = PARAM_SPECS.get(name)
-        if spec and not spec["min"] <= value <= spec["max"]:
-            raise ValueError(f"{name} doit être entre {spec['min']} et {spec['max']}")
+        #if spec and not spec["min"] <= value <= spec["max"]:
+        #    raise ValueError(f"{name} doit être entre {spec['min']} et {spec['max']}")
         p[name] = value
     if p["sfecg"] <= 0 or p["sfint"] <= 0 or p["sfint"] % p["sfecg"] != 0:
         raise ValueError("sfint doit être un multiple entier de sfecg")

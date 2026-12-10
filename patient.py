@@ -176,7 +176,7 @@ SCENARIOS = {
     #no P wave, f waves on the baseline, every beat has a random length (on all the curves)
     "Atrial fibrillation": {"hrmean": 110, "hrstd": 2, "rrjitter": 0.22, "fwave": 0.06, "wave_P": 0},
     #cardiac arrest: no beats, so no pulse; the team ventilates the patient, EtCO2 is very low
-    "Ventricular fibrillation": {"vf": 0.6, "rr_resp": 12, "etco2": 10},
+    "Ventricular fibrillation": {"rr_resp": 12, "etco2": 10, "kind":"vf", "rrjitter":0.30, "fwave":0.6, "waves":[]},
     #deep Q wave, smaller R, ST segment raised like a dome (wave_ST)
     "Myocardial infarction (STEMI)": {"hrmean": 85, "hrstd": 1.5, "wave_Q": -8, "wave_R": 26,
                                       "wave_S": -3, "wave_T": 0.9, "wave_ST": 0.7},

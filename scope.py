@@ -59,7 +59,7 @@ def generate_all(values):
         "capno": capnography.generate_capno(patient.get_parameters_for(capnography, values)),
     }
     # Ventricular fibrillation: the heart does not pump any more -> no pressure wave and no pulse
-    if values.get("vf", 0) > 0:
+    if values["kind"] == "vf":
         flatten(data["abp"], "p", 15)       # the pressure falls to ~15 mmHg
         flatten(data["spo2"], "pleth", 0)
     data["ecg"]["readings"].update(ecg_analysis(data["ecg"]))
