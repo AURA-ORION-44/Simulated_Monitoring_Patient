@@ -429,9 +429,13 @@ def check_params(params=None):
     for name, value in (params or {}).items():
         if name not in DEFAULT_PARAMS:
             raise ValueError(f"Paramètre inconnu : {name}")
-        value = int(value) if name in INT_PARAMS else float(value)
+        #print(value)
+        if value == None:
+            print(name)
+            value = DEFAULT_PARAMS[name]
+        #value = int(value) if name in INT_PARAMS else float(value)
         spec = PARAM_SPECS.get(name)
-        if spec and not spec["min"] <= value <= spec["max"]:
+        if spec and not (spec["min"] <= value <= spec["max"]):
             raise ValueError(f"{name} doit être entre {spec['min']} et {spec['max']}")
         p[name] = value
     if p["sfppg"] <= 0:

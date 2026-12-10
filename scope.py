@@ -111,7 +111,7 @@ def panel_texts(data):
 #       None = opens its own window (plt.show()).
 def interactive_monitor(fig=None, values=patient.Patient_history.patient):
 
-    #values = patient.Patient_history.patient
+    values = patient.Patient_history.patient
     state = {"dirty": False}            # True when a slider moved but the curves are not updated yet
 
     # ----------------------------------
@@ -202,14 +202,11 @@ def interactive_monitor(fig=None, values=patient.Patient_history.patient):
         for key, slider in sliders.items():
             values[key] = slider.val
         state["dirty"] = True
-        
-        # keyboard or programmatic change: update now; mouse drag: wait for the release
-        if not any(s.drag_active for s in sliders.values()):
-            patient.update_parameters_history(values)
-            redraw()
 
     def on_release(event):
         if state["dirty"]:
+            patient.update_parameters_history(values)
+            
             redraw()
 
     for slider in sliders.values():
@@ -230,6 +227,7 @@ def interactive_monitor(fig=None, values=patient.Patient_history.patient):
         values.clear()
         values.update(patient.PATIENT)
         patient.update_parameters_history(values, "Reset") #update history
+        
         check_only(normal)              # the scenario list goes back to "Normal"
         redraw()
 
@@ -240,6 +238,7 @@ def interactive_monitor(fig=None, values=patient.Patient_history.patient):
     def new_beats(event):
         values["seed"] += 1
         patient.update_parameters_history(values, "New_breats ie new seed")
+        
         redraw()
 
     new_button.on_clicked(new_beats)

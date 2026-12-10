@@ -24,6 +24,7 @@ from ecg import interactive_ecg
 from scope import interactive_monitor
 from pression_arterielle import interactive_abp
 from spo2 import interactive_spo2
+import patient
 
 # texte du bouton -> fonction qui dessine l'interface dans une figure
 INTERFACES = {
@@ -100,6 +101,8 @@ def main():
     root = tk.Tk()
     root.title("Moniteur multi-paramètres")
     root.geometry("1500x950")
+    root.bind('u',patient.Patient_history.undo)
+    root.bind('r',patient.Patient_history.redo)
     try:
         root.state("zoomed")     # plein écran (fenêtre maximisée) sous Windows
     except tk.TclError:

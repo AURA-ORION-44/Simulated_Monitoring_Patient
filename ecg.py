@@ -864,8 +864,10 @@ def interactive_ecg(fig=None):
     # ==========================================
 
     MAX_PEAKS = 8
-
+    
     params = patient.get_parameters_for(sys.modules[__name__])
+    #print("paramters from history charged")
+    on_start = True
     ti = params["ti"]
     bi = params["bi"]
     ai = params["ai"]
@@ -1181,6 +1183,7 @@ def interactive_ecg(fig=None):
     def update(event=None):
 
         nonlocal updating
+        nonlocal on_start
 
         if updating:
             return
@@ -1192,7 +1195,7 @@ def interactive_ecg(fig=None):
         for name, slider in global_sliders.items():
             params[name] = slider.val
         # update history
-        if not any(s.drag_active for s in global_sliders.values()):
+        if not any(s.drag_active for s in global_sliders.values()) and not on_start:
             patient.update_parameters_history(params)
 
         # Wave parameters
@@ -1253,6 +1256,7 @@ def interactive_ecg(fig=None):
         fig.canvas.draw_idle()
 
         updating = False
+        on_start = False
 
     # ==========================================
     # CONNECT SLIDERS
@@ -1285,7 +1289,9 @@ def interactive_ecg(fig=None):
         slider.set_val(value)
 
     def apply_preset(name):
-
+        nonlocal on_start
+        if on_start:
+            return
         release_mouse_if_needed(fig)
 
         p = preset_params(name)
@@ -1329,6 +1335,7 @@ def interactive_ecg(fig=None):
             slider.eventson = True
 
         refresh_legend()
+        patient.update_parameters_history(params, "Apply preset")
         set_title()
         update()
 
@@ -1394,6 +1401,7 @@ def interactive_ecg(fig=None):
             slider.set_active(True)
 
         refresh_legend()
+        patient.update_parameters_history(params, "added a peak")
         update()
 
         fig.canvas.draw_idle()
@@ -1441,6 +1449,7 @@ def interactive_ecg(fig=None):
         )
 
         refresh_legend()
+        patient.update_parameters_history(params, "Removed a peak")
         update()
 
         fig.canvas.draw_idle()
@@ -1463,7 +1472,7 @@ def interactive_ecg(fig=None):
 
         # revient sur le preset « Healthy heart » (durée de la fenêtre incluse)
         params.update(patient.get_parameters_for(sys.modules[__name__], patient.PATIENT))
-        patient.update_parameters_history(params, "Reset")
+        patient.update_parameters_history(params, "Reset ECG")
         radio.set_active(0)
 
     reset_button.on_clicked(reset)
@@ -1502,6 +1511,7 @@ def interactive_ecg(fig=None):
     # ==========================================
     # DISPLAY
     # ==========================================
+    update()
 
     if standalone:
         plt.show()

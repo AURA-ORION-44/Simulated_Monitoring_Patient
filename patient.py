@@ -206,6 +206,7 @@ def get_scenario(sickness):
     """
     values = Patient_history.patient
     Patient_history.update(SCENARIOS[sickness], "Update to a " + sickness + " senario")
+    
     return Patient_history.patient
 
 

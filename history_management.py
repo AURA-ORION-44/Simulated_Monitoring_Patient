@@ -13,7 +13,7 @@ class PatientHistory:
         # Struct of a node in the tree (implemented as a graph)
         self.nodes[root_id] = {
             "id": root_id,
-            "parent": None,
+            "parent_id": None,
             "children": [],
             "id_in_parent_child_list": -1,
             "came_back_from_child":-1, # used to redo on the last child if done an undo
@@ -34,6 +34,7 @@ class PatientHistory:
     def update(self, changes, description=None):
         if description == None:
             description = "Patient modification"
+        print(f"history update n°{len(self.nodes)}: ", description)
         current = self.nodes[self.current_id] # gets current node
 
         new_values = copy.deepcopy(current["values"]) # we make a copy
@@ -54,7 +55,7 @@ class PatientHistory:
 
         self.nodes[new_id] = {
             "id": new_id,
-            "parent": self.current_id,
+            "parent_id": self.current_id,
             "children": [],
             "id_in_parent_child_list": len(current["children"]), # set id from its parent child list
             "came_back_from_child":-1, # always set by undo so not define in modification
@@ -65,25 +66,29 @@ class PatientHistory:
 
         current["children"].append(new_id) # adds the node to the history of the old node
         self.current_id = new_id
-
+        self.print_node()
         return new_id
 
-    def undo(self):
+    def undo(self, event=None):
         """
         Undo change so progress from bottom to up of th tree history
         Changes the came_back_from_child value of the parent node in order
         to have redo comme back first or to changes branche if needed
         """
-        parent = self.nodes[self.current_id]["parent"] # climbs toward the root of the tree
+        parent_id = self.nodes[self.current_id]["parent_id"] # climbs toward the root of the tree
 
-        if parent is not None:
-            self.current_id = parent
-        # sets its id from its parent node list of children
-        parent["came_back_from_child"] = self.nodes[self.current_id]["id_in_parent_child_list"]
-
+        if parent_id is not None:
+            
+            # sets its id from its parent node list of children
+            self.nodes[parent_id]["came_back_from_child"] = self.nodes[self.current_id]["id_in_parent_child_list"]
+            self.current_id = parent_id
+            if parent_id == self.root_id:
+                print("We are back at the root")
+            self.print_node()
+        
         return self.patient
 
-    def redo(self, child_index=None):
+    def redo(self, event=None, child_index=None):
         """
         redo an undonne change prioritize last undo but it's possible to select another one 
         then child_index signifies wich undo we want :
@@ -103,7 +108,8 @@ class PatientHistory:
 
         children = self.nodes[self.current_id]["children"]
         if not children: # fails if no children
-            raise ValueError("Cannot redo no children")
+            print("Cannot redo last change reached")
+            return self.patient
 
         came_back_from_child_id = self.nodes[self.current_id]["came_back_from_child"]
 
@@ -118,8 +124,8 @@ class PatientHistory:
         if 0 <= child_index < len(children):
             self.current_id = children[child_index]
         else :
-            raise ValueError(f"Invalid children index child_index after calc :{child_index}, len(children) :{len(children)}")
-
+            raise ValueError(f"Invalid children index child_index after calc :{child_index}, len(children) :{len(children)}, came_back_from_child_id :{came_back_from_child_id}")
+        self.print_node()
         return self.patient
 
     def checkout(self, node_id):
@@ -134,3 +140,8 @@ class PatientHistory:
 
     def get_history(self):
         return self.nodes
+    
+    def print_node(self, node_id=None):
+        if node_id == None:
+            node_id = self.current_id
+        print("came_back_from_child :", self.nodes[node_id]["came_back_from_child"], "id_in_parent_child_list :", self.nodes[node_id]["id_in_parent_child_list"])
