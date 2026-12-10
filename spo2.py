@@ -674,30 +674,30 @@ def interactive_spo2(fig=None, ):
 
     def redraw():
         exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
-        try:
-            t, pleth, marks, spo2, sao2 = generate()
-            line.set_data(t, pleth)
-            for i in range(4):
-                idx = np.where(marks == i)[0]
-                markers[i].set_offsets(
-                    np.column_stack((t[idx], pleth[idx]))
-                    if len(idx) > 0 else np.empty((0, 2))
-                )
-            spo2_line.set_data(t, spo2)
-            sao2_line.set_data(t, sao2)
+        #try:
+        t, pleth, marks, spo2, sao2 = generate()
+        line.set_data(t, pleth)
+        for i in range(4):
+            idx = np.where(marks == i)[0]
+            markers[i].set_offsets(
+                np.column_stack((t[idx], pleth[idx]))
+                if len(idx) > 0 else np.empty((0, 2))
+            )
+        spo2_line.set_data(t, spo2)
+        sao2_line.set_data(t, sao2)
 
-            w = params["time_to_draw"]
-            ax.set_xlim(0, w)
-            margin = 0.15 * (pleth.max() - pleth.min() + 1e-6)
-            ax.set_ylim(pleth.min() - margin, pleth.max() + 2.5 * margin)
+        w = params["time_to_draw"]
+        ax.set_xlim(0, w)
+        margin = 0.15 * (pleth.max() - pleth.min() + 1e-6)
+        ax.set_ylim(pleth.min() - margin, pleth.max() + 2.5 * margin)
 
-            readings = state["data"]["readings"]
-            monitor.set_text(format_monitor(readings))
-            monitor.set_color("#FF4C4C" if readings["alarm"] else "#00E5FF")
-            true_txt.set_text(f"(true SaO2 at {w:.0f} s: {readings['sao2']:.0f} %)")
-            fig.canvas.draw_idle()
-        except Exception as e:
-            print("SpO2 generation error:", e)
+        readings = state["data"]["readings"]
+        monitor.set_text(format_monitor(readings))
+        monitor.set_color("#FF4C4C" if readings["alarm"] else "#00E5FF")
+        true_txt.set_text(f"(true SaO2 at {w:.0f} s: {readings['sao2']:.0f} %)")
+        fig.canvas.draw_idle()
+        #except Exception as e:
+        #    print("SpO2 generation error:", e)
 
     def update(value):
         if state["busy"]:
@@ -706,7 +706,7 @@ def interactive_spo2(fig=None, ):
             params[name] = sliders[name].val
 
         if not any(s.drag_active for s in sliders.values()):
-            patient.update_parameters_history(values)
+            patient.update_parameters_history({name:value})
         
         redraw()
 
@@ -743,7 +743,7 @@ def interactive_spo2(fig=None, ):
         for s in sliders.values():
             s.reset()
         state["busy"] = False
-        params.update(patient.PATIENT)
+        params.update(patient.get_parameters_for(sys.modules[__name__], patient.PATIENT))
         patient.update_parameters_history(params, "Reset")
         update(None)
 

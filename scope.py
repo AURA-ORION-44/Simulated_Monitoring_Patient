@@ -79,7 +79,7 @@ def flatten(data, key, level):
 # The measures are the ones of the ECG window (ecg.ecg_readings).
 def ecg_analysis(ecg_data):
     t = np.asarray(ecg_data["t"])
-    kind = "vf" if ecg_data["params"]["vf"] > 0 else "sinus"
+    kind = "vf" if ecg_data["params"]["kind"] == "vf" else "sinus"
     measures = ecg.ecg_readings(t, np.asarray(ecg_data["ecg"]), np.asarray(ecg_data["peaks"]),
                                 t[-1], ecg_data["peak_labels"], kind)
     return {"rhythm": measures["rhythm"], "alarm": ", ".join(measures["alarms"]) or None}
@@ -157,11 +157,7 @@ def interactive_monitor(fig=None, values=patient.Patient_history.patient):
 
     def redraw():
         state["dirty"] = False
-        try:
-            data = generate_all(values)
-        except Exception as e:
-            print("Monitor generation error:", e)
-            return
+        data = generate_all(values)
 
         curves = [
             (data["ecg"]["t"], data["ecg"]["ecg"]),

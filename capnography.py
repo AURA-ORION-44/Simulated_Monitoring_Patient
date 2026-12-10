@@ -432,21 +432,18 @@ def interactive_capno(fig=None):
 
     def redraw():
         exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
-        try:
-            t, co2, phases = generate()
-            line.set_data(t, co2)
-            for i in range(4):
-                idx = np.where(phases == i)[0]
-                markers[i].set_offsets(
-                    np.column_stack((t[idx], co2[idx]))
-                    if len(idx) > 0 else np.empty((0, 2))
-                )
-            ax.set_xlim(0, params["time_to_draw"])
-            ax.set_ylim(0, max(50, np.max(co2) + 8))
-            monitor.set_text(format_monitor(state["data"]["readings"]))
-            fig.canvas.draw_idle()
-        except Exception as e:
-            print("Capnogram generation error:", e)
+        t, co2, phases = generate()
+        line.set_data(t, co2)
+        for i in range(4):
+            idx = np.where(phases == i)[0]
+            markers[i].set_offsets(
+                np.column_stack((t[idx], co2[idx]))
+                if len(idx) > 0 else np.empty((0, 2))
+            )
+        ax.set_xlim(0, params["time_to_draw"])
+        ax.set_ylim(0, max(50, np.max(co2) + 8))
+        monitor.set_text(format_monitor(state["data"]["readings"]))
+        fig.canvas.draw_idle()
 
     def update(value):
         if state["busy"]:
@@ -493,7 +490,7 @@ def interactive_capno(fig=None):
         for s in sliders.values():
             s.reset()
         state["busy"] = False
-        params.update(patient.PATIENT)
+        params.update(patient.get_parameters_for(sys.modules[__name__], patient.PATIENT))
         patient.update_parameters_history(params, "Reset")
         update(None)
 

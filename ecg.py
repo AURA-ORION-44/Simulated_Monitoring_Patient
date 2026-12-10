@@ -667,11 +667,6 @@ PEAK_LABELS = ["P", "Q", "R", "S", "T"]
 
 # Ondes en plus, ajoutées seulement si leur amplitude wave_ST / wave_U n'est pas 0 :
 # nom -> (angle en degrés, largeur), comme ti et bi dans ecgsyn (valeurs des presets STEMI et AVC)
-EXTRA_WAVES = {
-    "ST": (45, 0.30),   # dôme sur le segment ST : sus-décalage ST de l'infarctus
-    "U": (172, 0.25),   # onde U après l'onde T (AVC, hypokaliémie)
-}
-
 
 
 # Paramètres réglables : libellé et bornes
@@ -704,7 +699,8 @@ def check_params(params=None):
     for name, value in (params or {}).items():
         if name not in DEFAULT_PARAMS:
             raise ValueError(f"Paramètre inconnu : {name}")
-        value = int(value) if name in INT_PARAMS else float(value)
+        print (name, ":", value)
+        #value = int(value) if name in INT_PARAMS else float(value)
         spec = PARAM_SPECS.get(name)
         if spec and not spec["min"] <= value <= spec["max"]:
             raise ValueError(f"{name} doit être entre {spec['min']} et {spec['max']}")
@@ -737,21 +733,15 @@ def generate_ecg(params=None, duration=None, T=None):
 
     # Ondes P, Q, R, S, T (comme les valeurs par défaut d'ecgsyn) + ondes en plus si demandées
     labels = list(PEAK_LABELS)
-    ti = [-70, -15, 0, 15, 100]
-    ai = [p[f"wave_{w}"] for w in PEAK_LABELS]
-    bi = [0.25, 0.1, 0.1, 0.1, 0.4]
-    for w, (angle, width) in EXTRA_WAVES.items():
-        if p[f"wave_{w}"] != 0:
-            labels.append(w)
-            ti.append(angle)
-            ai.append(p[f"wave_{w}"])
-            bi.append(width)
+    ti = p["ti"]
+    ai = p["ai"]
+    bi = p["bi"]
 
-    if p["vf"] > 0:
+    if p["kind"] == "vf":
         # Fibrillation ventriculaire : plus de battements, donc ni T ni ondes repérées
         n = int(span * p["sfecg"]) + 1
         rng = np.random.default_rng(p["seed"])
-        s = p["vf"] * fibrillation_signal(n, p["sfecg"], freq=5.0, irregularity=0.3, rng=rng)
+        s =  0.6 * fibrillation_signal(n, p["sfecg"], freq=5.0, irregularity=0.3, rng=rng)
         peaks = -np.ones(n)
     else:
         s, peaks = ecgsyn(
@@ -770,8 +760,8 @@ def generate_ecg(params=None, duration=None, T=None):
         )
     s = np.asarray(s)
     peaks = np.asarray(peaks).astype(int)
-    if p["wave_P"] == 0:
-        peaks[peaks == 0] = -1      # pas d'onde P (ex. fibrillation auriculaire) : pas de point P
+    #if p["wave_P"] == 0:
+    #    peaks[peaks == 0] = -1      # pas d'onde P (ex. fibrillation auriculaire) : pas de point P
     t = np.arange(len(s)) / p["sfecg"]
 
     # On ne garde que la fenêtre demandée
@@ -1478,7 +1468,7 @@ def interactive_ecg(fig=None):
     def reset(event):
 
         # revient sur le preset « Healthy heart » (durée de la fenêtre incluse)
-        params.update(patient.PATIENT)
+        params.update(patient.get_parameters_for(sys.modules[__name__], patient.PATIENT))
         patient.update_parameters_history(params, "Reset")
         radio.set_active(0)
 
