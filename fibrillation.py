@@ -44,3 +44,18 @@ def vfsyn(sfecg=256, duration=6, amp=0.6, freq=VF_FREQUENCY, irregularity=VF_IRR
     n = int(duration * sfecg)
     s = amp * fibrillation_signal(n, sfecg, freq, irregularity)
     return s + anoise * (2 * np.random.rand(n) - 1)
+
+
+def add_ventricular_fibrillation(ecg_signal, peaks, sfecg, *, amplitude, start, rng):
+    '''
+    Returns new copies of ecg_signal and peaks where the ventricular fibrillation
+    replaces the normal rhythm from `start` (s), after a short transition.
+    '''
+    t = np.arange(len(ecg_signal)) / sfecg
+    fibrillation = amplitude * fibrillation_signal(len(ecg_signal), sfecg, VF_FREQUENCY, VF_IRREGULARITY, rng=rng)
+    weight = np.clip((t - start) / VF_ONSET_DURATION, 0, 1)
+
+    new_signal = (1 - weight) * ecg_signal + weight * fibrillation
+    new_peaks = np.where(t >= start, -1, peaks)
+
+    return new_signal, new_peaks

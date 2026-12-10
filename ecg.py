@@ -3,7 +3,8 @@ import numpy as np
 from scipy.fft import ifft
 import scipy.integrate as integrate
 
-from fibrillation import fibrillation_signal, vfsyn
+from fibrillation import (VF_FREQUENCY, VF_IRREGULARITY, add_ventricular_fibrillation,
+                          fibrillation_signal, vfsyn)
 from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk
 
 J = 1j
@@ -615,6 +616,7 @@ EXTRA_WAVES = {
 # (wave_P ... wave_T = amplitudes ai of the P, Q, R, S, T waves; wave_ST, wave_U = extra waves,
 #  0 = absent; fwave = f waves of atrial fibrillation (mV);
 #  vf = amplitude (mV) of ventricular fibrillation, 0 = no ventricular fibrillation
+#  vf_t = time (s) when the ventricular fibrillation starts, 0 = from the beginning of the window.)
 DEFAULT_PARAMS = {
     "time_to_draw": 2,
     "anoise": 0.0,
@@ -632,7 +634,7 @@ DEFAULT_PARAMS = {
     "wave_U": 0.0,
     "fwave": 0.0,
     "vf": 0.0,
-    "vf_t" : 0.0,
+    "vf_t": 0.0,
     "seed": 0,
 }
 
@@ -652,7 +654,7 @@ PARAM_SPECS = {
     "wave_U": {"label": "U amplitude", "min": -20, "max": 30},
     "fwave": {"label": "AF f waves (mV)", "min": 0, "max": 0.3},
     "vf": {"label": "VF amplitude (mV)", "min": 0, "max": 1},
-    "vf_t" : {"label" : "VF time (s)", "min" : 0 , "max":10},
+    "vf_t": {"label": "VF start time (s)", "min": 0, "max": 10},
 }
 
 INT_PARAMS = {"sfecg", "sfint", "seed"}
@@ -710,11 +712,11 @@ def generate_ecg(params=None, duration=None, T=None):
             ai.append(p[f"wave_{w}"])
             bi.append(width)
 
-    if p["vf"] > 0:
+    if p["vf"] > 0 and p["vf_t"] == 0:
         # Ventricular fibrillation: no more beats, so no T and no marked waves
         n = int(span * p["sfecg"]) + 1
         rng = np.random.default_rng(p["seed"])
-        s = p["vf"] * fibrillation_signal(n, p["sfecg"], freq=5.0, irregularity=0.3, rng=rng)
+        s = p["vf"] * fibrillation_signal(n, p["sfecg"], VF_FREQUENCY, VF_IRREGULARITY, rng=rng)
         peaks = -np.ones(n)
     else:
         s, peaks = ecgsyn(
@@ -735,6 +737,10 @@ def generate_ecg(params=None, duration=None, T=None):
     peaks = np.asarray(peaks).astype(int)
     if p["wave_P"] == 0:
         peaks[peaks == 0] = -1      # no P wave (e.g. atrial fibrillation): no P point
+    if p["vf"] > 0 and p["vf_t"] > 0:
+        # Ventricular fibrillation from vf_t: normal rhythm before, fibrillation after
+        rng = np.random.default_rng(p["seed"])
+        s, peaks = add_ventricular_fibrillation(s, peaks, p["sfecg"], amplitude=p["vf"], start=p["vf_t"], rng=rng)
     t = np.arange(len(s)) / p["sfecg"]
 
     # Keep only the requested window
@@ -744,12 +750,17 @@ def generate_ecg(params=None, duration=None, T=None):
     return {
         "signal": "ecg",
         "params": p,
-        "readings": {"hr": heart_rate(t, peaks)},
+        "readings": {"hr": None if vf_in_window(p, span) else heart_rate(t, peaks)},
         "t": np.round(t, 4).tolist(),
         "ecg": np.round(s, 4).tolist(),
         "peaks": peaks.tolist(),
         "peak_labels": labels,
     }
+
+
+def vf_in_window(params, span):
+    '''True if the ventricular fibrillation starts inside the window of span seconds'''
+    return params["vf"] > 0 and params["vf_t"] < span
 
 
 def heart_rate(t, peaks, r_index=2):
