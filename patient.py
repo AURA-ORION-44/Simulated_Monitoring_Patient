@@ -220,8 +220,8 @@ def get_parameters_for(module, values=None):
             parameters[key]=value
     return parameters
 
-def update_parameters_history(values) :
-    Patient_history.update(values)
+def update_parameters_history(values, description=None) :
+    Patient_history.update(values, description)
     
 # Returns the durations (in seconds) of heart beats for our patient 
 # values : another patient dictionnary, PATIENT by default.

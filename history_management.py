@@ -31,7 +31,9 @@ class PatientHistory:
             self.nodes[self.current_id]["values"]
         )
 
-    def update(self, changes, description="Patient modification"):
+    def update(self, changes, description=None):
+        if description == None:
+            description = "Patient modification"
         current = self.nodes[self.current_id] # gets current node
 
         new_values = copy.deepcopy(current["values"]) # we make a copy
