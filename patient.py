@@ -204,9 +204,9 @@ def get_scenario(sickness):
     """
     Updates automatically and returns all patient values
     """
-    values = Patient_history.patient
-    Patient_history.update(SCENARIOS[sickness], "Update to a " + sickness + " senario")
-    
+    values = dict(PATIENT)
+    values.update(SCENARIOS[sickness])
+    Patient_history.update(values, "Update to a " + sickness + " senario")
     return Patient_history.patient
 
 
