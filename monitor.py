@@ -62,8 +62,8 @@ class Monitor:
 
     def show(self, name):
         '''Remplace l'interface affichée par celle de `name`'''
-        if name == self.current:
-            return
+        #if name == self.current:
+        #    return
         self.clear()
 
         self.fig = Figure()
@@ -96,19 +96,28 @@ class Monitor:
         self.root.quit()
         self.root.destroy()
 
+    def undo(self,event=None):
+        patient.Patient_history.undo(event)
+        self.show(self.current)
+
+    def redo(self,event=None):
+        patient.Patient_history.redo(event)
+        self.show(self.current)
+
 
 def main():
     root = tk.Tk()
     root.title("Moniteur multi-paramètres")
     root.geometry("1500x950")
-    root.bind('u',patient.Patient_history.undo)
-    root.bind('r',patient.Patient_history.redo)
+    
     try:
         root.state("zoomed")     # plein écran (fenêtre maximisée) sous Windows
     except tk.TclError:
         pass
     monitor = Monitor(root)
     monitor.show("Scope")
+    root.bind('u',monitor.undo)
+    root.bind('r',monitor.redo)
     root.mainloop()
 
 
