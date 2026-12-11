@@ -166,6 +166,48 @@ def vfsyn(sfecg=256, duration=6, amp=0.6, freq=5.0, irregularity=0.3, anoise=0):
     s = amp * fibrillation_signal(n, sfecg, freq, irregularity)
     return s + anoise * (2 * np.random.rand(n) - 1)
 
+# ======================================================================
+# VAGUES PONCTUELLES ALÉATOIRES (artefacts / irrégularités ajoutés à la demande)
+# ======================================================================
+
+RANDOM_WAVE_JITTER = 0.5   # irrégularité des intervalles (0 = parfaitement périodique)
+
+
+def random_wave_times(duration, rate_per_min, jitter=RANDOM_WAVE_JITTER, rng=None):
+    '''Instants (s) d'apparition : en moyenne rate_per_min par minute, intervalles irréguliers'''
+    if rng is None:
+        rng = np.random.default_rng()
+    if rate_per_min <= 0:
+        return np.array([])
+    mean = 60.0 / rate_per_min
+    times = []
+    t0 = rng.uniform(0, mean)          # première vague à un instant aléatoire
+    while t0 < duration:
+        times.append(t0)
+        t0 += max(mean * (1 + jitter * rng.standard_normal()), 0.1 * mean)
+    return np.array(times)
+
+
+def add_random_waves(t, s, waves, rng=None, return_times=False):
+    """Ajoute des bosses gaussiennes et peut renvoyer leurs instants centraux."""
+    if rng is None:
+        rng = np.random.default_rng()
+    t = np.asarray(t, dtype=float)
+    s = np.array(s, dtype=float, copy=True)
+    centers = []
+    if len(t) == 0:
+        return (s, centers) if return_times else s
+    for w in waves:
+        times = random_wave_times(
+            t[-1], w["rate"], w.get("jitter", RANDOM_WAVE_JITTER), rng
+        )
+        for t0 in times:
+            centers.append(float(t0))
+            amp = w["amp"] * (1 + 0.3 * rng.standard_normal())
+            sd = max(w["width"] * (1 + 0.2 * rng.standard_normal()), 0.005)
+            i0, i1 = np.searchsorted(t, [t0 - 4 * sd, t0 + 4 * sd])
+            s[i0:i1] += amp * np.exp(-0.5 * ((t[i0:i1] - t0) / sd) ** 2)
+    return (s, centers) if return_times else s
 
 '''
 ecgsyn implementation
@@ -796,10 +838,10 @@ ECG_STREAM_READINGS = {"hr": 1, "rr_ms": 0, "rr_cv": 3, "st": 3, "qt": 0, "qtc":
 # Unités des colonnes exportées (écrites dans la ligne « parameters »)
 ECG_STREAM_UNITS = {"value": "mV", "hr": "/min", "rr_ms": "ms", "rr_cv": "SD/mean of RR",
                     "st": "mV", "qt": "ms", "qtc": "ms (Bazett)",
-                    "ti": "degrees", "ai": "z amplitude", "bi": "Gaussian width"}
+                    "ti": "degrees", "ai": "z amplitude", "bi": "Gaussian width", "random_waves": "rate /min, amp mV, width s"}
 
 
-def ecg_stream_chunk(params, waves, duration):
+def ecg_stream_chunk(params, waves, duration,random_waves=()):
     '''
     Morceau de `duration` secondes pour l'export en flux, généré avec les paramètres
     actuels de l'interface :
@@ -830,6 +872,9 @@ def ecg_stream_chunk(params, waves, duration):
     sig = np.asarray(sig, dtype=float)
     peaks = np.asarray(peaks).astype(int)
     t = np.arange(len(sig)) / sfecg
+    
+    if random_waves:
+        sig = add_random_waves(t, sig, random_waves)
 
     keep = t < duration
     t, sig, peaks = t[keep], sig[keep], peaks[keep]
@@ -871,6 +916,8 @@ def interactive_ecg(fig=None):
     ti = params["ti"]
     bi = params["bi"]
     ai = params["ai"]
+
+    random_waves = [] 
 
     # Each wave is independently configurable (rempli par le preset au démarrage)
 
@@ -929,9 +976,18 @@ def interactive_ecg(fig=None):
 
         t = np.arange(len(s)) / params["sfecg"]
 
-        return t, s, peaks
+        random_centers = []
+        if random_waves:
+            s, random_centers = add_random_waves(
+                t, s, random_waves,
+                rng=np.random.default_rng(
+                    params["sfecg"] + int(params["time_to_draw"] * 1000)
+                ),
+                return_times=True,
+            )
+        return t, s, peaks, random_centers
 
-    t, s, peaks = generate()
+    t, s, peaks, random_centers = generate()
 
     # ==========================================
     # FIGURE
@@ -977,6 +1033,11 @@ def interactive_ecg(fig=None):
 
         markers.append(marker)
 
+    random_marker = ax.scatter(
+        [], [], color="#F0A500", edgecolors="black", linewidths=0.5,
+        s=48, marker="D", label="Random wave", zorder=7
+    )
+
     ax.set_title("Synthetic ECG", fontsize=14)
 
     ax.set_xlabel("Time (seconds)")
@@ -1011,8 +1072,11 @@ def interactive_ecg(fig=None):
             return
         for i in range(MAX_PEAKS):
             markers[i].set_label(wave_names[i])
-        leg = ax.legend(handles=markers[:n], loc="upper right", ncol=4, fontsize=8)
-        leg.set_visible(points["visible"])   # la légende ne décrit que les points
+        handles = markers[:n]
+        if random_waves:
+            handles = handles + [random_marker]
+        leg = ax.legend(handles=handles, loc="upper right", ncol=4, fontsize=8)
+        leg.set_visible(points["visible"])
 
     refresh_legend()
 
@@ -1167,12 +1231,14 @@ def interactive_ecg(fig=None):
         info["waves"] = [{"name": n, "ti": round(float(a), 3), "ai": round(float(b), 4),
                           "bi": round(float(c), 4)} for n, a, b, c in active_waves()]
         info["units"] = ECG_STREAM_UNITS
+        info["random_waves"] = [dict(w) for w in random_waves]
         return info
 
     exporter = StreamExporter(
         "ecg",
-        lambda duration, k: ecg_stream_chunk(dict(params), active_waves(), duration),
-        info_fn=export_info)
+        lambda duration, k: ecg_stream_chunk(dict(params), active_waves(), duration,
+                                             [dict(w) for w in random_waves]),
+    )
 
     # ==========================================
     # UPDATE FUNCTION
@@ -1208,9 +1274,20 @@ def interactive_ecg(fig=None):
         exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
 
         # Generate new ECG
-        t_new, s_new, peaks_new = generate()
+        t_new, s_new, peaks_new, random_centers_new = generate()
 
         line.set_data(t_new, s_new)
+        if random_centers_new:
+            random_indices = np.clip(
+                np.searchsorted(t_new, random_centers_new), 0, len(t_new) - 1
+            )
+            random_marker.set_offsets(np.column_stack((
+                t_new[random_indices], s_new[random_indices]
+            )))
+        else:
+            random_marker.set_offsets(np.empty((0, 2)))
+        random_marker.set_visible(points["visible"])
+        refresh_legend()
 
         # Update peak markers
         for i in range(MAX_PEAKS):
@@ -1348,11 +1425,95 @@ def interactive_ecg(fig=None):
         fig.canvas.draw_idle()
 
     fig.text(0.76, 0.555, "CLINICAL PRESETS", fontsize=12, fontweight="bold")
-    radio_ax = fig.add_axes([0.755, 0.33, 0.235, 0.22])
+    radio_ax = fig.add_axes([0.755, 0.40, 0.235, 0.15])
     radio = RadioButtons(radio_ax, list(PRESETS.keys()),
-                         radio_props={"s": [110] * len(PRESETS)},
-                         label_props={"fontsize": [12.5] * len(PRESETS)})
+                         radio_props={"s": [90] * len(PRESETS)},
+                         label_props={"fontsize": [11] * len(PRESETS)})
     radio.on_clicked(apply_preset)
+
+    # ==========================================
+    # RANDOM WAVES
+    # ==========================================
+
+    fig.text(0.76, 0.383, "RANDOM WAVES", fontsize=10, fontweight="bold")
+    rw_sliders = {}
+    rw_config = [
+        ("rate", "Rate (/min)", 1, 120, 20),
+        ("amp", "Amp. (mV)", -0.5, 0.5, 0.15),
+        ("width", "Width (ms)", 10, 150, 40),
+    ]
+    for j, (key, label, vmin, vmax, v0) in enumerate(rw_config):
+        sax = fig.add_axes([0.83, 0.36 - j * 0.02, 0.13, 0.015])
+        rw_sliders[key] = Slider(sax, label, vmin, vmax, valinit=v0)
+
+    rw_clear_button = Button(fig.add_axes([0.36, 0.010, 0.06, 0.04]), "Clear (0)")
+
+    def refresh_rw_label():
+        rw_clear_button.label.set_text(f"Clear ({len(random_waves)})")
+        refresh_legend()
+
+    def add_random_wave_at_rate(rate):
+        release_mouse_if_needed(fig)
+        random_waves.append(dict(
+            rate=float(rate),
+            amp=float(rw_sliders["amp"].val),
+            width=float(rw_sliders["width"].val) / 1000,
+            jitter=RANDOM_WAVE_JITTER,
+        ))
+        rw_sliders["rate"].eventson = False
+        rw_sliders["rate"].set_val(rate)
+        rw_sliders["rate"].eventson = True
+        refresh_rw_label()
+        update()
+
+    def add_occasional(event):
+        add_random_wave_at_rate(3)
+
+    def add_regular(event):
+        add_random_wave_at_rate(12)
+
+    def add_frequent(event):
+        add_random_wave_at_rate(30)
+
+    occasional_button = Button(
+        fig.add_axes([0.425, 0.010, 0.07, 0.04]), "Occasional",
+        color="#D9EAD3", hovercolor="#B6D7A8"
+    )
+    regular_button = Button(
+        fig.add_axes([0.50, 0.010, 0.07, 0.04]), "Regular",
+        color="#FFF2CC", hovercolor="#FFE599"
+    )
+    frequent_button = Button(
+        fig.add_axes([0.575, 0.010, 0.07, 0.04]), "Frequent",
+        color="#F4CCCC", hovercolor="#EA9999"
+    )
+
+    def update_random_wave_sliders(value=None):
+        # Les curseurs modifient la dernière vague ajoutée et actualisent le tracé.
+        if not random_waves:
+            return
+        random_waves[-1]["rate"] = float(rw_sliders["rate"].val)
+        random_waves[-1]["amp"] = float(rw_sliders["amp"].val)
+        random_waves[-1]["width"] = float(rw_sliders["width"].val) / 1000
+        random_waves[-1]["jitter"] = RANDOM_WAVE_JITTER
+        refresh_rw_label()
+        update()
+
+    for slider in rw_sliders.values():
+        slider.on_changed(update_random_wave_sliders)
+
+    occasional_button.on_clicked(add_occasional)
+    regular_button.on_clicked(add_regular)
+    frequent_button.on_clicked(add_frequent)
+
+    def clear_random_waves(event):
+        release_mouse_if_needed(fig)
+        random_waves.clear()
+        random_marker.set_offsets(np.empty((0, 2)))
+        refresh_rw_label()
+        update()
+
+    rw_clear_button.on_clicked(clear_random_waves)
 
     # ==========================================
     # ADD PEAK BUTTON
@@ -1466,7 +1627,7 @@ def interactive_ecg(fig=None):
     # RESET BUTTON
     # ==========================================
 
-    reset_ax = fig.add_axes([0.84, 0.010, 0.11, 0.04])
+    reset_ax = fig.add_axes([0.91, 0.010, 0.08, 0.04])
 
     reset_button = Button(
         reset_ax,
@@ -1475,6 +1636,8 @@ def interactive_ecg(fig=None):
     )
 
     def reset(event):
+        random_waves.clear()
+        refresh_rw_label()
 
         # revient sur le preset « Healthy heart » (durée de la fenêtre incluse)
         params.update(patient.get_parameters_for(sys.modules[__name__], patient.PATIENT))
@@ -1488,19 +1651,20 @@ def interactive_ecg(fig=None):
     # ==========================================
 
     # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
-    export_button = add_stream_button(fig, exporter, [0.66, 0.010, 0.16, 0.04], (0.09, 0.06))
+    export_button = add_stream_button(fig, exporter, [0.76, 0.010, 0.14, 0.04], (0.09, 0.06))
 
     # ==========================================
     # HIDE / SHOW POINTS BUTTON
     # ==========================================
 
     # Afficher / cacher les points des ondes (P, Q, R, S, T...) et leur légende
-    points_button = Button(fig.add_axes([0.53, 0.010, 0.12, 0.04]), "Hide points")
+    points_button = Button(fig.add_axes([0.66, 0.010, 0.085, 0.04]), "Hide points")
 
     def toggle_points(event):
         points["visible"] = not points["visible"]
         for m in markers:
             m.set_visible(points["visible"])
+        random_marker.set_visible(points["visible"])
         leg = ax.get_legend()
         if leg is not None:
             leg.set_visible(points["visible"])

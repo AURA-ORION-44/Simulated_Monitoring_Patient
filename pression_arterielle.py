@@ -540,6 +540,52 @@ def stream_chunk(params, duration, k):
 # Interface interactive matplotlib
 # ======================================================================
 
+
+def add_random_pressure_waves(t, p, waves, height_offset=0.0, seed=None):
+    """
+    Ajoute des perturbations gaussiennes aléatoires autour de `p` et renvoie
+    (p_modifie, centres_t).
+    - `waves`: liste de dicts contenant `rate` (vagues/s) ou `per_minute` (vagues/min),
+      `amplitude` (tuple min/max en mmHg) et `width` (tuple min/max en s).
+    - `height_offset`: décalage vertical (en mmHg) appliqué à la hauteur des vagues
+      par rapport à `p` (positif = monte, négatif = baisse).
+    - Le nombre de vagues suit une loi de Poisson pour garder l'apparition ou
+      non-apparition aléatoire selon la fréquence demandée.
+    """
+    t = np.asarray(t, dtype=float)
+    p = np.asarray(p, dtype=float)
+    if not waves or len(t) < 2:
+        return p.copy(), np.array([], dtype=float)
+
+    rng = np.random.default_rng(seed)
+    result = p.copy()
+    centers = []
+    duration = float(t[-1] - t[0])
+    low_t = float(t[0] + 0.15)
+    high_t = float(max(low_t + 0.05, t[-1] - 0.15))
+
+    for wave in waves:
+        if "per_minute" in wave and wave["per_minute"] is not None:
+            rate_per_sec = float(wave["per_minute"]) / 60.0
+        else:
+            rate_per_sec = float(wave.get("rate", 0.0))
+
+        expected_count = max(0.0, rate_per_sec * duration)
+        count = int(rng.poisson(expected_count))
+        wave_offset = float(wave.get("height_offset", height_offset))
+
+        for _ in range(count):
+            center = float(rng.uniform(low_t, high_t))
+            amplitude = float(rng.uniform(*wave["amplitude"]))
+            width = float(rng.uniform(*wave["width"]))
+            gauss = np.exp(-0.5 * ((t - center) / width) ** 2)
+            # Déplace la hauteur de la vague par rapport à la pression de base p
+            result += (amplitude + wave_offset) * gauss
+            centers.append(center)
+
+    return result, np.asarray(centers, dtype=float)
+
+
 def interactive_abp(fig=None):
     '''
     Interface interactive complète.
@@ -554,14 +600,30 @@ def interactive_abp(fig=None):
     # ----------------------------------
 
     params = patient.get_parameters_for(sys.modules[__name__])
-    state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
-             "data": None}    # dernières données générées (pour l'affichage moniteur)
+    state = {
+        "busy": False,            # suspend le rafraîchissement pendant un réglage groupé
+        "data": None,              # dernières données générées (pour l'affichage moniteur)
+        "random_waves": [],        # couches de vagues aléatoires ajoutées
+        "wave_per_min": 18.0,      # nombre de vagues/min souhaité (avec tirage aléatoire)
+        "wave_height": 0.0,        # décalage vertical (mmHg) par rapport à pressure
+        "wave_seed": 0,            # incrémenté quand on clique "New beats" ou on modifie les vagues
+    }
 
     def generate():
         data = generate_abp(params)
         state["data"] = data
-        return (np.asarray(data["t"]), np.asarray(data["p"]),
-                np.asarray(data["marks"]))
+        t = np.asarray(data["t"])
+        p = np.asarray(data["p"])
+        p, centers = add_random_pressure_waves(
+            t,
+            p,
+            state["random_waves"],
+            height_offset=state["wave_height"],
+            seed=state["wave_seed"],
+        )
+        state["random_wave_centers"] = centers
+        data["readings"] = monitor_readings(t, p, np.asarray(data["marks"]))
+        return (t, p, np.asarray(data["marks"]))
 
     t, p, marks = generate()
 
@@ -571,9 +633,9 @@ def interactive_abp(fig=None):
 
     standalone = fig is None
     if standalone:
-        fig = plt.figure(figsize=(15, 8.5))
+        fig = plt.figure(figsize=(15, 9.0))
     ax = fig.add_subplot()
-    fig.subplots_adjust(left=0.08, bottom=0.50, right=0.78, top=0.90)
+    fig.subplots_adjust(left=0.08, bottom=0.54, right=0.78, top=0.90)
     fig.suptitle("Interactive Arterial Blood Pressure Simulator",
                  fontsize=18, fontweight="bold")
 
@@ -588,7 +650,10 @@ def interactive_abp(fig=None):
         idx = np.where(marks == i)[0]
         markers.append(ax.scatter(t[idx], p[idx], color=MARK_COLORS[i],
                                   s=25, zorder=5, label=MARK_LABELS[i]))
-    ax.legend(loc="upper right", ncol=4, fontsize=9)
+    random_wave_markers = ax.scatter([], [], color="#F39C12", marker="o",
+                                     s=38, edgecolors="black", linewidths=0.5,
+                                     zorder=7, label="Added random waves")
+    ax.legend(loc="upper right", ncol=5, fontsize=9)
 
     # Affichage façon moniteur (rouge = pression artérielle, comme en réanimation)
     monitor = fig.text(
@@ -604,22 +669,30 @@ def interactive_abp(fig=None):
 
     sliders = {}
 
-    def create_slider(name, label, position, minimum, maximum):
+    def create_slider(name, label, position, minimum, maximum, init_val):
         slider_ax = fig.add_axes(position)
         sliders[name] = Slider(slider_ax, label, minimum, maximum,
-                               valinit=params[name])
+                               valinit=init_val)
 
     names = list(PARAM_SPECS)
     left_col, right_col = names[:7], names[7:]
 
     for row, name in enumerate(left_col):
         spec = PARAM_SPECS[name]
-        create_slider(name, spec["label"], [0.14, 0.41 - row * 0.05, 0.28, 0.026],
-                      spec["min"], spec["max"])
+        create_slider(name, spec["label"], [0.14, 0.45 - row * 0.046, 0.28, 0.024],
+                      spec["min"], spec["max"], params[name])
     for row, name in enumerate(right_col):
         spec = PARAM_SPECS[name]
-        create_slider(name, spec["label"], [0.64, 0.41 - row * 0.05, 0.28, 0.026],
-                      spec["min"], spec["max"])
+        create_slider(name, spec["label"], [0.64, 0.45 - row * 0.046, 0.28, 0.024],
+                      spec["min"], spec["max"], params[name])
+
+    # Curseurs dédiés aux vagues aléatoires : fréquence (/min) et hauteur relative à pressure (mmHg)
+    create_slider("wave_per_min", "Waves / min", [0.14, 0.115, 0.28, 0.024],
+                  0.0, 60.0, state["wave_per_min"])
+    create_slider("wave_height", "Wave height (mmHg)", [0.64, 0.115, 0.28, 0.024],
+                  -40.0, 40.0, state["wave_height"])
+
+
 
     # ----------------------------------
     # Update
@@ -636,6 +709,12 @@ def interactive_abp(fig=None):
                     np.column_stack((t[idx], p[idx]))
                     if len(idx) > 0 else np.empty((0, 2))
                 )
+            centers = state.get("random_wave_centers", np.array([]))
+            if len(centers):
+                center_y = np.interp(centers, t, p)
+                random_wave_markers.set_offsets(np.column_stack((centers, center_y)))
+            else:
+                random_wave_markers.set_offsets(np.empty((0, 2)))
             ax.set_xlim(0, params["time_to_draw"])
             ax.set_ylim(max(0, p.min() - 15), p.max() + 25)
             monitor.set_text(format_monitor(state["data"]["readings"]))
@@ -646,12 +725,15 @@ def interactive_abp(fig=None):
     def update(value):
         if state["busy"]:
             return
-        for name in sliders:
+        for name in PARAM_SPECS:
             params[name] = sliders[name].val
+
+        state["wave_per_min"] = float(sliders["wave_per_min"].val)
+        state["wave_height"] = float(sliders["wave_height"].val)
+
 
         if not any(s.drag_active for s in sliders.values()):
             patient.update_parameters_history(params)
-
         redraw()
 
     for slider in sliders.values():
@@ -666,7 +748,8 @@ def interactive_abp(fig=None):
     def set_many(values):
         state["busy"] = True
         for name, v in values.items():
-            sliders[name].set_val(v)
+            if name in sliders:
+                sliders[name].set_val(v)
         state["busy"] = False
         update(None)
 
@@ -686,39 +769,83 @@ def interactive_abp(fig=None):
     # Buttons
     # ----------------------------------
 
-    reset_button = Button(fig.add_axes([0.81, 0.04, 0.07, 0.05]), "Reset")
+    reset_button = Button(fig.add_axes([0.81, 0.025, 0.07, 0.045]), "Reset")
 
     def reset(event):
+        state["random_waves"].clear()
+        state["wave_seed"] = 0
         state["busy"] = True
         for s in sliders.values():
             s.reset()
+        state["wave_per_min"] = float(sliders["wave_per_min"].val)
+        state["wave_height"] = float(sliders["wave_height"].val)
         state["busy"] = False
         update(None)
 
     reset_button.on_clicked(reset)
 
-    new_button = Button(fig.add_axes([0.89, 0.04, 0.09, 0.05]), "New beats")
+    new_button = Button(fig.add_axes([0.89, 0.025, 0.09, 0.045]), "New beats")
 
     def new_beats(event):
         params["seed"] += 1
+        state["wave_seed"] += 1
         redraw()
 
     new_button.on_clicked(new_beats)
 
+    # Contrôles des vagues aléatoires : ajout, espacement (/min) avec part aléatoire, et suppression
+    def add_wave_layer(per_minute, amplitude=(-6.0, 6.0), width=(0.025, 0.065)):
+        state["random_waves"].append({
+            "per_minute": float(per_minute),
+            "amplitude": amplitude,
+            "width": width,
+        })
+        state["wave_seed"] += 1
+        redraw()
+
+    def undo_wave(event):
+        if state["random_waves"]:
+            state["random_waves"].pop()
+            state["wave_seed"] += 1
+            redraw()
+
+    def clear_waves(event):
+        if state["random_waves"]:
+            state["random_waves"].clear()
+            redraw()
+
+  
+    occasional_button = Button(fig.add_axes([0.15, 0.025, 0.095, 0.045]), "Occasional")
+    regular_button = Button(fig.add_axes([0.255, 0.025, 0.085, 0.045]), "Regular")
+    frequent_button = Button(fig.add_axes([0.35, 0.025, 0.085, 0.045]), "Frequent")
+    undo_wave_button = Button(fig.add_axes([0.445, 0.025, 0.085, 0.045]), "Undo wave")
+    clear_waves_button = Button(fig.add_axes([0.54, 0.025, 0.095, 0.045]), "Clear waves")
+
+ 
+    occasional_button.on_clicked(
+        lambda event: add_wave_layer(12.0, (-5.0, 5.0), (0.025, 0.060)))
+    regular_button.on_clicked(
+        lambda event: add_wave_layer(33.0, (-7.0, 7.0), (0.025, 0.070)))
+    frequent_button.on_clicked(
+        lambda event: add_wave_layer(66.0, (-9.0, 9.0), (0.020, 0.065)))
+    undo_wave_button.on_clicked(undo_wave)
+    clear_waves_button.on_clicked(clear_waves)
+
     # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
     exporter = StreamExporter("pression_arterielle", lambda duration, k: stream_chunk(params, duration, k))
-    export_button = add_stream_button(fig, exporter, [0.69, 0.04, 0.11, 0.05], (0.08, 0.055))
+    export_button = add_stream_button(fig, exporter, [0.735, 0.025, 0.065, 0.045], (0.08, 0.055))
 
     # ----------------------------------
     # Afficher / cacher les points de contrôle des courbes
     # ----------------------------------
 
-    points_button = Button(fig.add_axes([0.57, 0.04, 0.11, 0.05]), "Hide points")
+    points_button = Button(fig.add_axes([0.645, 0.025, 0.08, 0.045]), "Hide points")
 
     def toggle_points(event):
         visible = not markers[0].get_visible()
         for m in markers:
             m.set_visible(visible)
+        random_wave_markers.set_visible(visible)
         ax.get_legend().set_visible(visible)   # la légende ne décrit que les points
         points_button.label.set_text("Hide points" if visible else "Show points")
         fig.canvas.draw_idle()
