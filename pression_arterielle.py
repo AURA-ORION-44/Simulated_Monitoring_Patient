@@ -733,15 +733,21 @@ def interactive_abp(fig=None):
 
 
         if not any(s.drag_active for s in sliders.values()):
-            patient.update_parameters_history(params)
+            save_in_history()
         redraw()
+
+    # Saves the pressure settings in the patient history (Ctrl+Z, Scope, saved scenarios).
+    # An impossible pressure (systolic <= diastolic) is not saved: it cannot be drawn.
+    def save_in_history(description=None):
+        if params["sys"] > params["dia"]:
+            patient.update_parameters_history(params, description)
 
     for slider in sliders.values():
         slider.on_changed(update)
 
     # A slider moved with the mouse is saved in the patient history when the mouse button is released
     def on_release(event):
-        patient.update_parameters_history(params)
+        save_in_history()
 
     fig.canvas.mpl_connect("button_release_event", on_release)
 
