@@ -853,9 +853,6 @@ def ecg_stream_chunk(params, waves, duration,random_waves=()):
     mark = nom de l'onde (P, Q, R, S, T, ST, U...) au sommet de chaque onde.
     '''
     p = params
-    ti = params["ti"]
-    bi = params["bi"]
-    ai = params["ai"]
     names = [w[0] for w in waves]
     sfecg = int(p["sfecg"])
     if p["kind"] == "vf":
