@@ -429,10 +429,6 @@ def check_params(params=None):
     for name, value in (params or {}).items():
         if name not in DEFAULT_PARAMS:
             raise ValueError(f"Paramètre inconnu : {name}")
-        #print(value)
-        if value == None:
-            print(name)
-            value = DEFAULT_PARAMS[name]
         #value = int(value) if name in INT_PARAMS else float(value)
         spec = PARAM_SPECS.get(name)
         if spec and not (spec["min"] <= value <= spec["max"]):
@@ -710,7 +706,7 @@ def interactive_spo2(fig=None, ):
             params[name] = sliders[name].val
 
         if not any(s.drag_active for s in sliders.values()):
-            patient.update_parameters_history({name:value})
+            patient.update_parameters_history(params)
         
         redraw()
 
