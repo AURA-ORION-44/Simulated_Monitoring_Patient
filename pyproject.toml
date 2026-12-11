@@ -1,11 +1,10 @@
 [project]
-name = "ecgsyn-python"
+name = "human-stream"
 version = "0.1.0"
-description = "Add your description here"
+description = "Flux en temps réel de courbes simulées (ECG, SpO2, capnographie, pression artérielle)"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "matplotlib>=3.11.2",
     "numpy>=2.5.5",
     "scipy>=1.18.1",
 ]

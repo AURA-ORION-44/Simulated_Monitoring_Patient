@@ -1,11 +1,10 @@
 import math
 
 import numpy as np
-import matplotlib.pyplot as plt
 from scipy import signal
 
 from ecg import rrprocess   # même processus RR que l'ECG (variabilité de la fréquence cardiaque)
-from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
+from stream_export import causal_readings, make_chunk, measured_only
 
 r'''
 Implémentation de spo2syn —— oxymètre de pouls synthétique
@@ -310,46 +309,10 @@ def monitor_readings(t, pleth, imarks, spo2, sao2):
     return readings
 
 
-def format_monitor(readings):
-    '''Texte affiché dans l'encadré noir façon moniteur'''
-    r = readings
-    spo2_txt = f"{r['spo2']:3.0f}" if r["spo2"] is not None else " --"
-    pr_txt = f"{r['pr']:4.0f}" if r["pr"] is not None else "  --"
-    pi_txt = f"{r['pi']:4.1f}" if r["pi"] is not None else "  --"
-    return (f"SpO2  {spo2_txt} %\n"
-            f"PR   {pr_txt} /min\n"
-            f"PI   {pi_txt} %")
-
-
 def to_list(x, decimals):
     '''Tableau numpy -> liste JSON (les NaN deviennent None, car JSON n'accepte pas NaN)'''
     x = np.round(np.asarray(x, dtype=float), decimals)
     return [None if np.isnan(v) else float(v) for v in x]
-
-
-def main():
-    sfppg = 125
-    pleth, marks, red, ir, spo2, sao2 = spo2syn(sfppg=sfppg, N=8, seed=0)
-    t = np.arange(len(pleth)) / sfppg
-
-    fig, ax = plt.subplots(figsize=(16, 5))
-    ax.plot(t, pleth, color="#0097A7", linewidth=1.6, label="Pleth")
-    for i in range(4):
-        idx = np.where(marks == i)[0]
-        ax.scatter(t[idx], pleth[idx], color=MARK_COLORS[i], s=25,
-                   zorder=5, label=MARK_LABELS[i])
-
-    ax.set_title("Synthetic Photoplethysmogram (pulse oximetry)", fontsize=17,
-                 fontweight="bold", pad=15)
-    ax.set_xlabel("Time (seconds)", fontsize=12)
-    ax.set_ylabel("Pleth (% of DC)", fontsize=12)
-    ax.set_xlim(0, t[-1])
-    ax.grid(color="#DDDDDD", linewidth=0.5)
-    ax.legend(loc="upper right", ncol=5)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-
-    plt.savefig("synthetic_SpO2.png", dpi=300, bbox_inches="tight")
 
 
 def calc_N(hrmean, time_to_draw):
@@ -373,7 +336,6 @@ PRESETS = {
 
 # ======================================================================
 # Fonctions de génération et d'export, utilisables sans interface graphique
-# (appelées par l'interface matplotlib ci-dessous)
 # ======================================================================
 
 # Paramètres par défaut d'une simulation
@@ -396,7 +358,7 @@ DEFAULT_PARAMS = {
     "seed": 0,
 }
 
-# Paramètres réglables : libellé et bornes (utilisés pour les curseurs matplotlib). Les 7 premiers = colonne de gauche.
+# Paramètres réglables : libellé et bornes. Les 7 premiers = colonne de gauche.
 PARAM_SPECS = {
     "time_to_draw": {"label": "Window (s)", "min": 3, "max": 120},
     "hrmean": {"label": "Heart rate (BPM)", "min": 30, "max": 180},
@@ -541,6 +503,10 @@ def stream_readings(t, pleth, marks, spo2, sao2):
     return r
 
 
+# Colonnes exportées : colonne de stream_chunk -> nom de la constante du moniteur
+EXPORT_COLUMNS = {"value": "PLETH", "spo2": "SpO2"}
+
+
 def stream_chunk(params, duration, k):
     '''
     Morceau de courbe pour l'export en flux (voir stream_export.py) :
@@ -563,216 +529,3 @@ def stream_chunk(params, duration, k):
     columns = {"value": data["pleth"], "spo2": data["spo2"], **readings,
                "sao2": data["sao2"], "red": data["red"], "ir": data["ir"]}
     return make_chunk(t, columns, marks, data["mark_labels"], hold=["spo2"])
-
-
-# ======================================================================
-# Interface interactive matplotlib
-# ======================================================================
-
-def interactive_spo2(fig=None):
-    '''
-    Interface interactive complète.
-    fig : figure matplotlib où dessiner l'interface (utilisé par monitor.py) ;
-          None = ouvre sa propre fenêtre (plt.show()).
-    '''
-
-    from matplotlib.widgets import Slider, Button, RadioButtons
-
-    # ----------------------------------
-    # Initial parameters
-    # ----------------------------------
-
-    params = dict(DEFAULT_PARAMS)
-    state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
-             "data": None}    # dernières données générées (pour l'affichage moniteur)
-
-    def generate():
-        data = generate_spo2(params)
-        state["data"] = data
-        return (np.asarray(data["t"]), np.asarray(data["pleth"]),
-                np.asarray(data["marks"]),
-                np.asarray(data["spo2"], dtype=float),   # None -> nan
-                np.asarray(data["sao2"]))
-
-    t, pleth, marks, spo2, sao2 = generate()
-
-    # ----------------------------------
-    # Figure : pléthysmogramme en haut, tendance SpO2 en dessous
-    # ----------------------------------
-
-    standalone = fig is None
-    if standalone:
-        fig = plt.figure(figsize=(15, 9))
-    fig.suptitle("Interactive Pulse Oximetry (SpO2) Simulator",
-                 fontsize=18, fontweight="bold")
-    ax = fig.add_axes([0.07, 0.71, 0.70, 0.20])
-    ax2 = fig.add_axes([0.07, 0.505, 0.70, 0.15], sharex=ax)
-
-    line, = ax.plot(t, pleth, color="#0097A7", linewidth=1.5)
-    ax.set_title("Plethysmogram (infrared, inverted)")
-    ax.set_ylabel("Pleth (% of DC)")
-    ax.grid(color="#DDDDDD", linewidth=0.5)
-    ax.tick_params(labelbottom=False)
-
-    markers = []
-    for i in range(4):
-        idx = np.where(marks == i)[0]
-        markers.append(ax.scatter(t[idx], pleth[idx], color=MARK_COLORS[i],
-                                  s=20, zorder=5, label=MARK_LABELS[i]))
-    ax.legend(loc="upper right", ncol=4, fontsize=8)
-
-    spo2_line, = ax2.step(t, spo2, where="post", color="#0097A7",
-                          linewidth=1.8, label="SpO2 displayed")
-    sao2_line, = ax2.plot(t, sao2, "--", color="#555555", linewidth=1.2,
-                          label="True SaO2 (finger)")
-    ax2.axhline(90, color="#D62728", linestyle=":", linewidth=1, label="Alarm 90 %")
-    ax2.set_ylabel("Saturation (%)")
-    ax2.set_xlabel("Time (seconds)")
-    ax2.set_ylim(50, 102)
-    ax2.grid(color="#DDDDDD", linewidth=0.5)
-    ax2.legend(loc="lower left", ncol=3, fontsize=8)
-
-    # Affichage façon moniteur (cyan = SpO2, rouge si alarme)
-    monitor = fig.text(
-        0.81, 0.76, "", fontsize=15, family="monospace",
-        fontweight="bold",
-        bbox=dict(facecolor="black", edgecolor="#555555",
-                  boxstyle="round,pad=0.6"),
-    )
-    true_txt = fig.text(0.81, 0.715, "", fontsize=10, color="#555555")
-
-    # ----------------------------------
-    # Sliders
-    # ----------------------------------
-
-    sliders = {}
-
-    def create_slider(name, label, position, minimum, maximum):
-        slider_ax = fig.add_axes(position)
-        sliders[name] = Slider(slider_ax, label, minimum, maximum,
-                               valinit=params[name])
-
-    names = list(PARAM_SPECS)
-    left_col, right_col = names[:7], names[7:]
-
-    for row, name in enumerate(left_col):
-        spec = PARAM_SPECS[name]
-        create_slider(name, spec["label"], [0.15, 0.41 - row * 0.05, 0.27, 0.026],
-                      spec["min"], spec["max"])
-    for row, name in enumerate(right_col):
-        spec = PARAM_SPECS[name]
-        create_slider(name, spec["label"], [0.65, 0.41 - row * 0.05, 0.27, 0.026],
-                      spec["min"], spec["max"])
-
-    # ----------------------------------
-    # Update
-    # ----------------------------------
-
-    def redraw():
-        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
-        try:
-            t, pleth, marks, spo2, sao2 = generate()
-            line.set_data(t, pleth)
-            for i in range(4):
-                idx = np.where(marks == i)[0]
-                markers[i].set_offsets(
-                    np.column_stack((t[idx], pleth[idx]))
-                    if len(idx) > 0 else np.empty((0, 2))
-                )
-            spo2_line.set_data(t, spo2)
-            sao2_line.set_data(t, sao2)
-
-            w = params["time_to_draw"]
-            ax.set_xlim(0, w)
-            margin = 0.15 * (pleth.max() - pleth.min() + 1e-6)
-            ax.set_ylim(pleth.min() - margin, pleth.max() + 2.5 * margin)
-
-            readings = state["data"]["readings"]
-            monitor.set_text(format_monitor(readings))
-            monitor.set_color("#FF4C4C" if readings["alarm"] else "#00E5FF")
-            true_txt.set_text(f"(true SaO2 at {w:.0f} s: {readings['sao2']:.0f} %)")
-            fig.canvas.draw_idle()
-        except Exception as e:
-            print("SpO2 generation error:", e)
-
-    def update(value):
-        if state["busy"]:
-            return
-        for name in sliders:
-            params[name] = sliders[name].val
-        redraw()
-
-    for slider in sliders.values():
-        slider.on_changed(update)
-
-    def set_many(values):
-        state["busy"] = True
-        for name, v in values.items():
-            sliders[name].set_val(v)
-        state["busy"] = False
-        update(None)
-
-    # ----------------------------------
-    # Presets
-    # ----------------------------------
-
-    fig.text(0.81, 0.67, "Clinical presets", fontsize=14, fontweight="bold")
-    radio_ax = fig.add_axes([0.81, 0.445, 0.185, 0.22])
-    n_presets = len(PRESETS)
-    radio = RadioButtons(radio_ax, list(PRESETS.keys()),
-                         label_props={"fontsize": [13] * n_presets},
-                         radio_props={"s": [160] * n_presets})
-    radio.on_clicked(lambda label: set_many(PRESETS[label]))
-
-    # ----------------------------------
-    # Buttons
-    # ----------------------------------
-
-    reset_button = Button(fig.add_axes([0.81, 0.03, 0.07, 0.045]), "Reset")
-
-    def reset(event):
-        state["busy"] = True
-        for s in sliders.values():
-            s.reset()
-        state["busy"] = False
-        update(None)
-
-    reset_button.on_clicked(reset)
-
-    new_button = Button(fig.add_axes([0.89, 0.03, 0.09, 0.045]), "New beats")
-
-    def new_beats(event):
-        params["seed"] += 1
-        redraw()
-
-    new_button.on_clicked(new_beats)
-
-    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
-    exporter = StreamExporter("spo2", lambda duration, k: stream_chunk(params, duration, k))
-    export_button = add_stream_button(fig, exporter, [0.69, 0.03, 0.11, 0.045], (0.07, 0.045))
-
-    # ----------------------------------
-    # Afficher / cacher les points de contrôle des courbes
-    # ----------------------------------
-
-    points_button = Button(fig.add_axes([0.57, 0.03, 0.11, 0.045]), "Hide points")
-
-    def toggle_points(event):
-        visible = not markers[0].get_visible()
-        for m in markers:
-            m.set_visible(visible)
-        ax.get_legend().set_visible(visible)   # la légende ne décrit que les points
-        points_button.label.set_text("Hide points" if visible else "Show points")
-        fig.canvas.draw_idle()
-
-    points_button.on_clicked(toggle_points)
-
-    redraw()
-    if standalone:
-        plt.show()
-    else:
-        fig.widgets_refs = dict(locals())   # garde les curseurs et boutons en vie (voir monitor.py)
-
-
-if __name__ == "__main__":
-    interactive_spo2()

@@ -1,11 +1,10 @@
 import math
 
 import numpy as np
-import matplotlib.pyplot as plt
 from scipy import signal
 
 from ecg import rrprocess   # même processus RR que l'ECG (variabilité de la fréquence cardiaque)
-from stream_export import StreamExporter, add_stream_button, causal_readings, make_chunk, measured_only
+from stream_export import causal_readings, make_chunk, measured_only
 
 r'''
 Implémentation de abpsyn —— courbe de pression artérielle invasive synthétique
@@ -287,44 +286,6 @@ def monitor_readings(t, p, imarks):
     return readings
 
 
-def format_monitor(readings):
-    '''Texte affiché dans l'encadré noir façon moniteur'''
-    r = readings
-    if r["sys"] is None:
-        return "ART   ---/---\n      (---)\nHR     -- /min\nPPV    -- %"
-    ppv_txt = f"{r['ppv']:4.0f}" if r["ppv"] is not None else "  --"
-    return (f"ART  {r['sys']:3.0f}/{r['dia']:<3.0f}\n"
-            f"      ({r['map']:3.0f})\n"
-            f"HR   {r['hr']:4.0f} /min\n"
-            f"PPV  {ppv_txt} %")
-
-
-def main():
-    sfabp = 250
-    p, marks = abpsyn(sfabp=sfabp, N=6, seed=0)
-    t = np.arange(len(p)) / sfabp
-
-    fig, ax = plt.subplots(figsize=(16, 5))
-    ax.plot(t, p, color="#C0392B", linewidth=1.6, label="ABP")
-    for i in range(4):
-        idx = np.where(marks == i)[0]
-        ax.scatter(t[idx], p[idx], color=MARK_COLORS[i], s=25,
-                   zorder=5, label=MARK_LABELS[i])
-
-    ax.set_title("Synthetic Arterial Blood Pressure", fontsize=17,
-                 fontweight="bold", pad=15)
-    ax.set_xlabel("Time (seconds)", fontsize=12)
-    ax.set_ylabel("Pressure (mmHg)", fontsize=12)
-    ax.set_xlim(0, t[-1])
-    ax.set_ylim(40, 160)
-    ax.grid(color="#DDDDDD", linewidth=0.5)
-    ax.legend(loc="upper right", ncol=5)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-
-    plt.savefig("synthetic_ABP.png", dpi=300, bbox_inches="tight")
-
-
 def calc_N(hrmean, time_to_draw):
     # quelques battements de plus pour remplir la fenêtre même si le cœur ralentit
     return max(int(np.ceil(hrmean / 60 * time_to_draw * 1.3)) + 2, 3)
@@ -351,7 +312,6 @@ PRESETS = {
 
 # ======================================================================
 # Fonctions de génération et d'export, utilisables sans interface graphique
-# (appelées par l'interface matplotlib ci-dessous)
 # ======================================================================
 
 # Paramètres par défaut d'une simulation
@@ -374,7 +334,7 @@ DEFAULT_PARAMS = {
     "seed": 0,
 }
 
-# Paramètres réglables : libellé et bornes (utilisés pour les curseurs matplotlib). Les 7 premiers = colonne de gauche.
+# Paramètres réglables : libellé et bornes. Les 7 premiers = colonne de gauche.
 PARAM_SPECS = {
     "time_to_draw": {"label": "Window (s)", "min": 2, "max": 30},
     "hrmean": {"label": "Heart rate (BPM)", "min": 30, "max": 180},
@@ -512,6 +472,10 @@ def stream_readings(t, p, marks):
     return r
 
 
+# Colonnes exportées : colonne de stream_chunk -> nom de la constante du moniteur
+EXPORT_COLUMNS = {"value": "ART_WAVE", "sys": "ART_SYS", "dia": "ART_DIA", "map": "ART_MEAN"}
+
+
 def stream_chunk(params, duration, k):
     '''
     Morceau de courbe pour l'export en flux (voir stream_export.py) :
@@ -531,193 +495,3 @@ def stream_chunk(params, duration, k):
         window=10, decimals={"sys": 1, "dia": 1, "map": 1, "pp": 1, "hr": 1, "ppv": 1,
                              "alarm": None})
     return make_chunk(t, {"value": data["p"], **readings}, marks, data["mark_labels"])
-
-
-# ======================================================================
-# Interface interactive matplotlib
-# ======================================================================
-
-def interactive_abp(fig=None):
-    '''
-    Interface interactive complète.
-    fig : figure matplotlib où dessiner l'interface (utilisé par monitor.py) ;
-          None = ouvre sa propre fenêtre (plt.show()).
-    '''
-
-    from matplotlib.widgets import Slider, Button, RadioButtons
-
-    # ----------------------------------
-    # Initial parameters
-    # ----------------------------------
-
-    params = dict(DEFAULT_PARAMS)
-    state = {"busy": False,   # suspend le rafraîchissement pendant un réglage groupé
-             "data": None}    # dernières données générées (pour l'affichage moniteur)
-
-    def generate():
-        data = generate_abp(params)
-        state["data"] = data
-        return (np.asarray(data["t"]), np.asarray(data["p"]),
-                np.asarray(data["marks"]))
-
-    t, p, marks = generate()
-
-    # ----------------------------------
-    # Figure
-    # ----------------------------------
-
-    standalone = fig is None
-    if standalone:
-        fig = plt.figure(figsize=(15, 8.5))
-    ax = fig.add_subplot()
-    fig.subplots_adjust(left=0.08, bottom=0.50, right=0.78, top=0.90)
-    fig.suptitle("Interactive Arterial Blood Pressure Simulator",
-                 fontsize=18, fontweight="bold")
-
-    line, = ax.plot(t, p, color="#C0392B", linewidth=1.6)
-    ax.set_title("Synthetic invasive arterial pressure (ABP)")
-    ax.set_xlabel("Time (seconds)")
-    ax.set_ylabel("Pressure (mmHg)")
-    ax.grid(color="#DDDDDD", linewidth=0.5)
-
-    markers = []
-    for i in range(4):
-        idx = np.where(marks == i)[0]
-        markers.append(ax.scatter(t[idx], p[idx], color=MARK_COLORS[i],
-                                  s=25, zorder=5, label=MARK_LABELS[i]))
-    ax.legend(loc="upper right", ncol=4, fontsize=9)
-
-    # Affichage façon moniteur (rouge = pression artérielle, comme en réanimation)
-    monitor = fig.text(
-        0.81, 0.73, "", fontsize=15, family="monospace",
-        color="#FF4C4C", fontweight="bold",
-        bbox=dict(facecolor="black", edgecolor="#555555",
-                  boxstyle="round,pad=0.6"),
-    )
-
-    # ----------------------------------
-    # Sliders
-    # ----------------------------------
-
-    sliders = {}
-
-    def create_slider(name, label, position, minimum, maximum):
-        slider_ax = fig.add_axes(position)
-        sliders[name] = Slider(slider_ax, label, minimum, maximum,
-                               valinit=params[name])
-
-    names = list(PARAM_SPECS)
-    left_col, right_col = names[:7], names[7:]
-
-    for row, name in enumerate(left_col):
-        spec = PARAM_SPECS[name]
-        create_slider(name, spec["label"], [0.14, 0.41 - row * 0.05, 0.28, 0.026],
-                      spec["min"], spec["max"])
-    for row, name in enumerate(right_col):
-        spec = PARAM_SPECS[name]
-        create_slider(name, spec["label"], [0.64, 0.41 - row * 0.05, 0.28, 0.026],
-                      spec["min"], spec["max"])
-
-    # ----------------------------------
-    # Update
-    # ----------------------------------
-
-    def redraw():
-        exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
-        try:
-            t, p, marks = generate()
-            line.set_data(t, p)
-            for i in range(4):
-                idx = np.where(marks == i)[0]
-                markers[i].set_offsets(
-                    np.column_stack((t[idx], p[idx]))
-                    if len(idx) > 0 else np.empty((0, 2))
-                )
-            ax.set_xlim(0, params["time_to_draw"])
-            ax.set_ylim(max(0, p.min() - 15), p.max() + 25)
-            monitor.set_text(format_monitor(state["data"]["readings"]))
-            fig.canvas.draw_idle()
-        except Exception as e:
-            print("ABP generation error:", e)
-
-    def update(value):
-        if state["busy"]:
-            return
-        for name in sliders:
-            params[name] = sliders[name].val
-        redraw()
-
-    for slider in sliders.values():
-        slider.on_changed(update)
-
-    def set_many(values):
-        state["busy"] = True
-        for name, v in values.items():
-            sliders[name].set_val(v)
-        state["busy"] = False
-        update(None)
-
-    # ----------------------------------
-    # Presets
-    # ----------------------------------
-
-    fig.text(0.81, 0.665, "Clinical presets", fontsize=14, fontweight="bold")
-    radio_ax = fig.add_axes([0.81, 0.445, 0.185, 0.215])
-    n_presets = len(PRESETS)
-    radio = RadioButtons(radio_ax, list(PRESETS.keys()),
-                         label_props={"fontsize": [13] * n_presets},
-                         radio_props={"s": [160] * n_presets})
-    radio.on_clicked(lambda label: set_many(PRESETS[label]))
-
-    # ----------------------------------
-    # Buttons
-    # ----------------------------------
-
-    reset_button = Button(fig.add_axes([0.81, 0.04, 0.07, 0.05]), "Reset")
-
-    def reset(event):
-        state["busy"] = True
-        for s in sliders.values():
-            s.reset()
-        state["busy"] = False
-        update(None)
-
-    reset_button.on_clicked(reset)
-
-    new_button = Button(fig.add_axes([0.89, 0.04, 0.09, 0.05]), "New beats")
-
-    def new_beats(event):
-        params["seed"] += 1
-        redraw()
-
-    new_button.on_clicked(new_beats)
-
-    # Export en flux : le fichier .jsonl grandit en temps réel jusqu'au clic sur "Stop export"
-    exporter = StreamExporter("pression_arterielle", lambda duration, k: stream_chunk(params, duration, k))
-    export_button = add_stream_button(fig, exporter, [0.69, 0.04, 0.11, 0.05], (0.08, 0.055))
-
-    # ----------------------------------
-    # Afficher / cacher les points de contrôle des courbes
-    # ----------------------------------
-
-    points_button = Button(fig.add_axes([0.57, 0.04, 0.11, 0.05]), "Hide points")
-
-    def toggle_points(event):
-        visible = not markers[0].get_visible()
-        for m in markers:
-            m.set_visible(visible)
-        ax.get_legend().set_visible(visible)   # la légende ne décrit que les points
-        points_button.label.set_text("Hide points" if visible else "Show points")
-        fig.canvas.draw_idle()
-
-    points_button.on_clicked(toggle_points)
-
-    redraw()
-    if standalone:
-        plt.show()
-    else:
-        fig.widgets_refs = dict(locals())   # garde les curseurs et boutons en vie (voir monitor.py)
-
-
-if __name__ == "__main__":
-    interactive_abp()
