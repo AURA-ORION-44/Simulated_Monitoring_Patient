@@ -46,7 +46,7 @@ class PatientHistory:
                     "old": new_values[key],
                     "new": value,
                 }
-            new_values[key] = value
+            new_values[key] = copy.deepcopy(value)   # own copy: a list changed later by a window must not change the history
 
         if not actual_changes: # if no change do nothing to the history
             return self.current_id
