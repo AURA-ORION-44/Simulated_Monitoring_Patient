@@ -113,6 +113,9 @@ def panel_texts(data):
 def interactive_monitor(fig=None, values=patient.Patient_history.patient):
 
     values = patient.Patient_history.patient
+    # a value set in another window can be outside the bounds of the Scope sliders (ex. a 60 s SpO2 window)
+    for key, (label, vmin, vmax) in SLIDERS.items():
+        values[key] = min(max(values[key], vmin), vmax)
     state = {"dirty": False}            # True when a slider moved but the curves are not updated yet
 
     # ----------------------------------

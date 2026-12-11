@@ -223,12 +223,17 @@ def get_scenario(sickness):
 
 #   Returns a dictionnary with only the parameters required by the module. 
 #   values : another patient dictionnary (for example a modified copy of PATIENT), PATIENT by default.
+#   A value outside the bounds of the module (set in another window, ex. a 60 s SpO2 window for the ECG)
+#   is brought back to the nearest bound, so that every window can still open.
 def get_parameters_for(module, values=None):
     if values is None:
         values = Patient_history.patient
     parameters = {}
     for key,value in values.items():
         if key in module.DEFAULT_PARAMS :
+            spec = module.PARAM_SPECS.get(key)
+            if spec:
+                value = min(max(value, spec["min"]), spec["max"])
             parameters[key]=value
     return parameters
 
