@@ -59,6 +59,15 @@ def generate_all(values):
                                    T=T),
         "capno": capnography.generate_capno(patient.get_parameters_for(capnography, values)),
     }
+    # Random waves added in the ECG and ABP windows (Occasional / Regular / Frequent buttons)
+    if values.get("ecg_random_waves"):
+        ecg_params = data["ecg"]["params"]
+        data["ecg"]["ecg"] = ecg.add_random_waves(data["ecg"]["t"], data["ecg"]["ecg"], values["ecg_random_waves"], rng=np.random.default_rng(ecg_params["sfecg"] + int(ecg_params["time_to_draw"] * 1000)))
+    if values.get("abp_random_waves"):
+        t = np.asarray(data["abp"]["t"])
+        p, centers = pression_arterielle.add_random_pressure_waves(t, np.asarray(data["abp"]["p"]), values["abp_random_waves"], height_offset=values["abp_wave_height"], seed=values["abp_wave_seed"])
+        data["abp"]["p"] = p
+        data["abp"]["readings"] = pression_arterielle.monitor_readings(t, p, np.asarray(data["abp"]["marks"]))
     # Ventricular fibrillation: the heart does not pump any more -> no pressure wave and no pulse
     if values["kind"] == "vf":
         flatten(data["abp"], "p", 15)       # the pressure falls to ~15 mmHg
