@@ -600,13 +600,14 @@ def interactive_abp(fig=None):
     # ----------------------------------
 
     params = patient.get_parameters_for(sys.modules[__name__])
+    saved = patient.Patient_history.patient   # the random waves are saved with the patient (history, scenarios)
     state = {
         "busy": False,            # suspend le rafraîchissement pendant un réglage groupé
         "data": None,              # dernières données générées (pour l'affichage moniteur)
-        "random_waves": [],        # couches de vagues aléatoires ajoutées
+        "random_waves": saved["abp_random_waves"],   # couches de vagues aléatoires ajoutées
         "wave_per_min": 18.0,      # nombre de vagues/min souhaité (avec tirage aléatoire)
-        "wave_height": 0.0,        # décalage vertical (mmHg) par rapport à pressure
-        "wave_seed": 0,            # incrémenté quand on clique "New beats" ou on modifie les vagues
+        "wave_height": saved["abp_wave_height"],     # décalage vertical (mmHg) par rapport à pressure
+        "wave_seed": saved["abp_wave_seed"],         # incrémenté quand on clique "New beats" ou on modifie les vagues
     }
 
     def generate():
@@ -736,11 +737,11 @@ def interactive_abp(fig=None):
             save_in_history()
         redraw()
 
-    # Saves the pressure settings in the patient history (Ctrl+Z, Scope, saved scenarios).
+    # Saves the pressure settings and the random waves in the patient history (Ctrl+Z, Scope, saved scenarios).
     # An impossible pressure (systolic <= diastolic) is not saved: it cannot be drawn.
     def save_in_history(description=None):
         if params["sys"] > params["dia"]:
-            patient.update_parameters_history(params, description)
+            patient.update_parameters_history({**params, "abp_random_waves": state["random_waves"], "abp_wave_height": state["wave_height"], "abp_wave_seed": state["wave_seed"]}, description)
 
     for slider in sliders.values():
         slider.on_changed(update)
@@ -795,6 +796,7 @@ def interactive_abp(fig=None):
     def new_beats(event):
         params["seed"] += 1
         state["wave_seed"] += 1
+        save_in_history("New beats")
         redraw()
 
     new_button.on_clicked(new_beats)
@@ -807,17 +809,20 @@ def interactive_abp(fig=None):
             "width": width,
         })
         state["wave_seed"] += 1
+        save_in_history("Add random waves")
         redraw()
 
     def undo_wave(event):
         if state["random_waves"]:
             state["random_waves"].pop()
             state["wave_seed"] += 1
+            save_in_history("Remove random waves")
             redraw()
 
     def clear_waves(event):
         if state["random_waves"]:
             state["random_waves"].clear()
+            save_in_history("Clear random waves")
             redraw()
 
   

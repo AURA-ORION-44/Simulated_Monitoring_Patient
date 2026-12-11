@@ -142,6 +142,12 @@ PATIENT = {
     "desat": 0,
     "desat_t": 40,
     "desat_dur": 40,
+
+    # Random waves added by hand in the ECG and ABP windows
+    "ecg_random_waves": [],
+    "abp_random_waves": [],
+    "abp_wave_height": 0.0,
+    "abp_wave_seed": 0,
 }
 
 Patient_history = history_management.PatientHistory(PATIENT) #initial patient 

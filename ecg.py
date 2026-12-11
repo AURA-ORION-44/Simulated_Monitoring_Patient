@@ -914,7 +914,7 @@ def interactive_ecg(fig=None):
     bi = params["bi"]
     ai = params["ai"]
 
-    random_waves = [] 
+    random_waves = patient.Patient_history.patient["ecg_random_waves"]   # saved with the patient (history, scenarios)
 
     # Each wave is independently configurable (rempli par le preset au démarrage)
 
@@ -1268,7 +1268,7 @@ def interactive_ecg(fig=None):
         # update history, once the global and the wave parameters are read (not while a slider is dragged)
         all_sliders = list(global_sliders.values()) + [s for group in peak_sliders for s in group.values()]
         if not any(s.drag_active for s in all_sliders) and not on_start:
-            patient.update_parameters_history(params)
+            save_in_history()
 
         exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
 
@@ -1346,9 +1346,13 @@ def interactive_ecg(fig=None):
         for slider in group.values():
             slider.on_changed(update)
 
+    # Saves the ECG settings and the random waves in the patient history (Ctrl+Z, Scope, saved scenarios)
+    def save_in_history(description=None):
+        patient.update_parameters_history({**params, "ecg_random_waves": random_waves}, description)
+
     # A slider moved with the mouse is saved in the patient history when the mouse button is released
     def on_release(event):
-        patient.update_parameters_history(params)
+        save_in_history()
 
     fig.canvas.mpl_connect("button_release_event", on_release)
 
@@ -1640,7 +1644,7 @@ def interactive_ecg(fig=None):
 
         # revient sur le preset « Healthy heart » (durée de la fenêtre incluse)
         params.update(patient.get_parameters_for(sys.modules[__name__], patient.PATIENT))
-        patient.update_parameters_history(params, "Reset ECG")
+        save_in_history("Reset ECG")
         radio.set_active(0)
 
     reset_button.on_clicked(reset)
