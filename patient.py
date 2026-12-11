@@ -201,6 +201,7 @@ CATEGORIES = {
     "Measurement artifacts": ["Motion artifact", "Underdamped line", "Overdamped line"],
 }
 
+
 def add_saved_scenario(name, changes):
     SCENARIOS[name] = changes
     CATEGORIES.setdefault("Saved scenarios", []).append(name)

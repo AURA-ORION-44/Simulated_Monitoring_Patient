@@ -116,8 +116,8 @@ def main():
         pass
     monitor = Monitor(root)
     monitor.show("Scope")
-    root.bind('u',monitor.undo)
-    root.bind('r',monitor.redo)
+    root.bind('<Control-z>',monitor.undo)
+    root.bind('<Control-y>',monitor.redo)
     root.mainloop()
 
 
