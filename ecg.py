@@ -1257,9 +1257,6 @@ def interactive_ecg(fig=None):
         # Global parameters
         for name, slider in global_sliders.items():
             params[name] = slider.val
-        # update history
-        if not any(s.drag_active for s in global_sliders.values()) and not on_start:
-            patient.update_parameters_history(params)
 
         # Wave parameters
         for i in range(len(ti)):
@@ -1267,6 +1264,11 @@ def interactive_ecg(fig=None):
             ti[i] = peak_sliders[i]["ti"].val
             ai[i] = peak_sliders[i]["ai"].val
             bi[i] = peak_sliders[i]["bi"].val
+
+        # update history, once the global and the wave parameters are read (not while a slider is dragged)
+        all_sliders = list(global_sliders.values()) + [s for group in peak_sliders for s in group.values()]
+        if not any(s.drag_active for s in all_sliders) and not on_start:
+            patient.update_parameters_history(params)
 
         exporter.invalidate()   # l'export en flux suit les nouveaux paramètres
 
