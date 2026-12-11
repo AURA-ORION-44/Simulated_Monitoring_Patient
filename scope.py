@@ -3,13 +3,14 @@
 
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.widgets import Slider, Button, CheckButtons
+from matplotlib.widgets import Slider, Button, CheckButtons, TextBox
 
 import patient
 import ecg
 import pression_arterielle
 import spo2
 import capnography
+import scenarios
 
 
 # Colors of the curves (close to the colors used in each module, dark enough on white)
@@ -260,26 +261,39 @@ def interactive_monitor(fig=None, values=patient.Patient_history.patient):
     list_ax.set_yticks([])
     list_ax.set_zorder(10)
 
-    n_rows = sum(len(names) + 1 for names in patient.CATEGORIES.values()) + 1
-    row = 0.75 / n_rows                 # height of one line of the list (figure coordinates)
-    top = 0.95 - row                    # height of the next category title
     groups = []                         # (CheckButtons, scenario names) of each category
-    for category, names in patient.CATEGORIES.items():
-        n = len(names)
-        list_ax.text(0.79, top, category, transform=fig.transFigure, va="center",
-                     fontsize=10, fontweight="bold", color=CATEGORY_COLORS.get(category, TEXT_COLOR))
-        # CheckButtons spreads its boxes evenly: with n + 1 rows, the first box is one row under the title
-        group_ax = fig.add_axes([0.79, top - (n + 1) * row, 0.19, (n + 1) * row])
-        group_ax.set_zorder(11)
-        group_ax.patch.set_visible(False)
-        for spine in group_ax.spines.values():
-            spine.set_visible(False)
-        group = CheckButtons(group_ax, names, actives=[name == normal for name in names],
-                             label_props={"color": [TEXT_COLOR] * n, "fontsize": [10] * n},
-                             frame_props={"edgecolor": [TEXT_COLOR] * n},
-                             check_props={"facecolor": ["#4A90D9"] * n})
-        groups.append((group, names))
-        top -= (n + 1) * row
+    titles = []                         # category titles, removed when the list is drawn again
+    state["scenario"] = normal          # scenario checked in the list
+
+    # Draws the list from patient.CATEGORIES (again after a scenario is saved)
+    def build_list():
+        for group, names in groups:
+            group.ax.remove()
+        for title in titles:
+            title.remove()
+        groups.clear()
+        titles.clear()
+        n_rows = sum(len(names) + 1 for names in patient.CATEGORIES.values()) + 1
+        row = 0.75 / n_rows                 # height of one line of the list (figure coordinates)
+        top = 0.95 - row                    # height of the next category title
+        for category, names in patient.CATEGORIES.items():
+            n = len(names)
+            titles.append(list_ax.text(0.79, top, category, transform=fig.transFigure, va="center",
+                                       fontsize=10, fontweight="bold",
+                                       color=CATEGORY_COLORS.get(category, TEXT_COLOR)))
+            # CheckButtons spreads its boxes evenly: with n + 1 rows, the first box is one row under the title
+            group_ax = fig.add_axes([0.79, top - (n + 1) * row, 0.19, (n + 1) * row])
+            group_ax.set_zorder(11)
+            group_ax.patch.set_visible(False)
+            for spine in group_ax.spines.values():
+                spine.set_visible(False)
+            group = CheckButtons(group_ax, names, actives=[name == state["scenario"] for name in names],
+                                 label_props={"color": [TEXT_COLOR] * n, "fontsize": [10] * n},
+                                 frame_props={"edgecolor": [TEXT_COLOR] * n},
+                                 check_props={"facecolor": ["#4A90D9"] * n})
+            group.on_clicked(choose_scenario)
+            groups.append((group, names))
+            top -= (n + 1) * row
 
     def show_list(visible):
         list_ax.set_visible(visible)
@@ -289,7 +303,6 @@ def interactive_monitor(fig=None, values=patient.Patient_history.patient):
         fig.canvas.draw_idle()
 
     scenario_button.on_clicked(lambda event: show_list(not list_ax.get_visible()))
-    show_list(False)
 
     # Checks the box of `name` and unchecks all the others, in every category
     def check_only(name):
@@ -298,6 +311,7 @@ def interactive_monitor(fig=None, values=patient.Patient_history.patient):
             for i, label in enumerate(names):
                 group.set_active(i, label == name)
             group.eventson = True
+        state["scenario"] = name
         scenario_text.set_text(f"Scenario: {name}")
 
     def choose_scenario(name):
@@ -318,8 +332,30 @@ def interactive_monitor(fig=None, values=patient.Patient_history.patient):
             slider.eventson = True
         redraw()
 
-    for group, names in groups:
-        group.on_clicked(choose_scenario)
+    build_list()
+    show_list(False)
+
+    name_box = TextBox(fig.add_axes([0.66, 0.09, 0.08, 0.05]), "", initial="")
+    save_button = Button(fig.add_axes([0.745, 0.09, 0.05, 0.05]), "Save")
+
+    def save_current_scenario(event):
+        name = name_box.text.strip()
+        if name in patient.SCENARIOS:
+            scenario_text.set_text(f"'{name}' already exists")
+        else:
+            try:
+                changes = scenarios.save_scenario(name, values, patient.PATIENT)
+            except ValueError as error:
+                scenario_text.set_text(str(error))
+            else:
+                patient.add_saved_scenario(name, changes)
+                build_list()
+                check_only(name)
+                show_list(False)
+                name_box.set_val("")
+        fig.canvas.draw_idle()
+
+    save_button.on_clicked(save_current_scenario)
 
     redraw()
     if standalone:
