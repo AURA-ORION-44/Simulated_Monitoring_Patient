@@ -648,6 +648,10 @@ def interactive_abp(fig=None):
             return
         for name in sliders:
             params[name] = sliders[name].val
+
+        if not any(s.drag_active for s in sliders.values()):
+            patient.update_parameters_history(params)
+
         redraw()
 
     for slider in sliders.values():
