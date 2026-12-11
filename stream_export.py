@@ -315,3 +315,105 @@ def add_stream_button(fig, exporter, button_rect, msg_xy):
     button.on_clicked(on_click)
     fig.canvas.mpl_connect("close_event", lambda event: (timer.stop(), exporter.stop()))
     return button
+
+
+class LiveStream:
+    '''
+    Joue une courbe en temps réel et garde ses échantillons en mémoire jusqu'à take()
+    (sans fichier ni interface : utilisé par human_stream.py).
+
+    signal_type : nom du simulateur ("ecg", "spo2"...), champ "source" des marqueurs
+    chunk_fn    : chunk_fn(duration, k) -> dict renvoyé par make_chunk(),
+                  le k-ième morceau de `duration` secondes (k sert de graine)
+    columns     : {colonne du morceau: nom exporté}, ex. {"value": "ECG", "hr": "FC"}
+    '''
+
+    def __init__(self, signal_type, chunk_fn, columns, chunk_seconds=CHUNK_SECONDS):
+        self.signal_type = signal_type
+        self.chunk_fn = chunk_fn
+        self.columns = columns
+        self.chunk_seconds = chunk_seconds
+        self.running = False
+
+    def start(self):
+        '''Démarre la courbe maintenant (temps 0 = maintenant)'''
+        self.running = True
+        self.buffer = []         # échantillons produits, vidé par take()
+        self.events = []         # marqueurs de preset en attente (voir mark)
+        self.t0 = time.monotonic()
+        self.start_datetime = datetime.now()   # date et heure réelles du temps 0
+        self.chunk = None        # morceau en cours
+        self.pos = 0             # prochain échantillon à produire dans ce morceau
+        self.next_offset = 0.0   # temps du premier échantillon du prochain morceau
+        self.k = 0               # numéro du morceau (graine)
+        self.last = {}           # dernières lectures produites (colonnes "hold")
+
+    def stop(self):
+        self.running = False
+
+    def _position(self):
+        '''Temps (s, sur la courbe) du prochain échantillon qui sera produit'''
+        if self.chunk is not None and self.pos < len(self.chunk["t"]):
+            return float(self.chunk["t"][self.pos])
+        return self.next_offset
+
+    def _stamp(self, seconds):
+        return (self.start_datetime + timedelta(seconds=seconds)).isoformat(timespec="milliseconds")
+
+    def mark(self, preset):
+        '''Le preset vient d'être choisi : marqueur à cet instant du flux'''
+        if self.running:
+            self.events.append({"time": self._stamp(self._position()), "source": self.signal_type,
+                                "event": "preset", "preset": preset})
+
+    def invalidate(self):
+        '''Les paramètres ont changé : la suite du flux sera régénérée'''
+        if self.running and self.chunk is not None:
+            self.next_offset = self._position()
+            self.chunk = None
+
+    def _load_chunk(self):
+        c = self.chunk_fn(self.chunk_seconds, self.k)
+        self.k += 1
+        if len(c["t"]) < 2:
+            raise ValueError("morceau de courbe vide")
+        dt = c["t"][1] - c["t"][0]
+        c["t"] = self.next_offset + c["t"]
+        self.next_offset = float(c["t"][-1] + dt)
+        self.chunk, self.pos = c, 0
+
+    def _rows(self, start, end):
+        c = self.chunk
+        for i in range(start, end):
+            row = {"time": self._stamp(float(c["t"][i]))}
+            for name, out_name in self.columns.items():
+                v = c["columns"][name][i]
+                if v is NOT_YET:
+                    v = self.last.get(name)     # garder l'affichage précédent
+                else:
+                    self.last[name] = v
+                row[out_name] = v
+            yield row
+
+    def tick(self):
+        '''Produit tous les échantillons dont le temps est écoulé depuis start()'''
+        if not self.running:
+            return
+        elapsed = time.monotonic() - self.t0
+        self.buffer.extend(self.events)          # marqueurs avant les échantillons qui les suivent
+        self.events = []
+        while True:
+            if self.chunk is None or self.pos >= len(self.chunk["t"]):
+                self._load_chunk()
+            end = int(np.searchsorted(self.chunk["t"], elapsed, side="right"))
+            if end > self.pos:
+                self.buffer.extend(self._rows(self.pos, end))
+                self.pos = end
+            if end < len(self.chunk["t"]):
+                break
+
+    def take(self):
+        '''Échantillons (et marqueurs) produits depuis l'appel précédent, une seule fois'''
+        self.tick()
+        rows, self.buffer = self.buffer, []
+        return rows
