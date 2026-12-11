@@ -3,6 +3,7 @@
 import numpy as np
 from spo2 import beat_durations
 
+import scenarios
 import history_management
 
 """
@@ -199,6 +200,15 @@ CATEGORIES = {
     "Breathing (capnography)": ["Bronchospasm", "Hyperventilation", "Hypoventilation", "Rebreathing"],
     "Measurement artifacts": ["Motion artifact", "Underdamped line", "Overdamped line"],
 }
+
+def add_saved_scenario(name, changes):
+    SCENARIOS[name] = changes
+    CATEGORIES.setdefault("Saved scenarios", []).append(name)
+
+
+for saved_name, saved_changes in scenarios.load_scenarios().items():
+    add_saved_scenario(saved_name, saved_changes)
+
 
 def get_scenario(sickness):
     """
