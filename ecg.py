@@ -1270,6 +1270,12 @@ def interactive_ecg(fig=None):
         for slider in group.values():
             slider.on_changed(update)
 
+    # A slider moved with the mouse is saved in the patient history when the mouse button is released
+    def on_release(event):
+        patient.update_parameters_history(params)
+
+    fig.canvas.mpl_connect("button_release_event", on_release)
+
     # ==========================================
     # PRESETS
     # ==========================================
